@@ -25,7 +25,7 @@ import { AppShell } from '~/components/app-shell';
 import { KnowledgePanel } from '~/components/knowledge-panel';
 import { PageHeader } from '~/components/page-header';
 import { StatTile } from '~/components/stat-tile';
-import { Alert, AlertTitle } from '~/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '~/components/ui/alert';
 import { Button } from '~/components/ui/button';
 import { claimTypeText } from '~/lib/claim-labels';
 import { makeT, msg, useT, type T } from '~/lib/i18n';
@@ -80,6 +80,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     title: importedName,
     created: Number(search.get('created')) || 0,
     skipped: Number(search.get('skipped')) || 0,
+    split: search.get('split') === '1',
   };
   return { email: member.email, nav: navFor(member), hub, selected, subjectIds, canSuggest: can(member.role, 'definitions:draft'), suggested, packApplied, imported };
 }
@@ -231,6 +232,7 @@ export default function Knowledge({ loaderData, actionData }: Route.ComponentPro
         <Alert role="status" className="mb-4">
           <CheckCircle2 className="text-emerald-600" />
           <AlertTitle>{t('已从《{title}》新建 {created, plural, other {# 条提案}}，跳过 {skipped} 条', { title: imported.title, created: imported.created, skipped: imported.skipped })}</AlertTitle>
+          {imported.split && <AlertDescription>{t('来源太长，已分段')}</AlertDescription>}
         </Alert>
       )}
       {actionData?.error && !actionData.targetId && (

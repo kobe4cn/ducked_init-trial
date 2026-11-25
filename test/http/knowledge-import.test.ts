@@ -73,6 +73,7 @@ describe('知识粘贴导入页与来源原文页', () => {
     const res = await an.post('/knowledge/import', { title: TITLE, kind: 'metric', body: BODY });
     expect(res.status).toBe(302);
     expect(decodeURIComponent(res.headers.get('location')!)).toBe(`/knowledge?imported=${TITLE}&created=3&skipped=0`);
+    expect(res.headers.get('location')).not.toContain('split');
 
     html = await pageOf(an, res.headers.get('location')!);
     expect(html).toContain(`已从《${TITLE}》新建 3 条提案，跳过 0 条`);
@@ -94,6 +95,25 @@ describe('知识粘贴导入页与来源原文页', () => {
     const source = await theSource(acme);
     expect(source.title).toBe(TITLE);
   }, 180_000); // 每个用例都跑 publishedIdentitySources（平均 26.8 s，docs/test-plans/test-duration-report.md），4 个 worker 并行时超过默认的 90 s
+
+  it('来源超过分块阈值按段分块解析：302 带 split=1，集中页页顶提示在计数后面显示「来源太长，已分段」', async () => {
+    await setup();
+    const an = await loginAs(app, 'an@acme.com');
+    platformDefault();
+    fakeLlm(f => app.setLlmFetch(f), () => json(modelOutput()));
+    // 12 段、每段 800 字，合计 9,600 字：超过 6,000 字的分块阈值、不超过 20,000 字的上限
+    const longBody = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 段：${'订单实付金额按人民币（元）计。'.repeat(80)}`.slice(0, 800)).join('\n\n');
+    const res = await an.post('/knowledge/import', { title: TITLE, kind: 'metric', body: longBody });
+    expect(res.status).toBe(302);
+    const location = res.headers.get('location')!;
+    expect(new URL(location, 'http://x').searchParams.get('split')).toBe('1');
+
+    const html = await pageOf(an, location);
+    expect(html).toMatch(new RegExp(`已从《${TITLE}》新建 3 条提案，跳过 0 条[\\s\\S]*?来源太长，已分段`));
+
+    // 没分块的提示地址：不出现这句
+    expect(await pageOf(an, `/knowledge?imported=x&created=1&skipped=0`)).not.toContain('来源太长，已分段');
+  }, 180_000); // 每个用例都跑 publishedIdentitySources，4 个 worker 并行时超过默认的 90 s
 
   it('提案全部接受后同标题同正文再提交：和已生效知识相同的提案落库前丢掉，302 带 created=0&skipped=3，提案表不增加', async () => {
     const { acme, analyst } = await setup();
