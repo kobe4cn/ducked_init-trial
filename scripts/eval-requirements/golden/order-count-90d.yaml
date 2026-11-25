@@ -1,0 +1,12 @@
+kind: metric
+request: 每个消费者近 90 天的下单次数
+expected:
+  base: order
+  measure: { agg: count }
+  window: { field: created_at, days: 90 }
+failure_type: b
+retrieval:
+  candidates: [entity:order, field:order.created_at]
+  forbidden: [metric:order_count_365d, metric:paid_order_count_365d]
+  ambiguous: false
+clarify: null

@@ -1,0 +1,380 @@
+// app/.server/catalog/plan.ts —— 分析计划的确定性校验（ADR-0050，#409 / #410，设计文档 9.1 / 9.2）：助手提交计划 JSON，
+// 这里只吃传入的可见目录（catalogFor 已按角色裁剪：条目在目录里就等于已发布且有权限）与本次检索到的候选 id，
+// 不读库、不信任 JSON 里的租户与操作者（出现也忽略）。校验分五层：结构（JSON Schema + 步骤业务检查，步骤动作是受控枚举
+// PLAN_ACTIONS、每种动作有自己的输入约束）、硬性（选中条目必须来自本次检索、在目录里，版本与语义哈希和当前一致；
+// excluded 只查 id 来自本次检索且不与 selected 重复，不查目录，#539）、
+// 口径（reuse_result 与 draft_query 选中的指标，用户明确要求的单位 / 时间含义 / 含税 / 扣退款 / 币种与口径声明比较；
+// 窗口天数只对 reuse_result 比较——draft_query 自己写 SQL，窗口按要求写即可，#1184）、可加性（aggregate 的
+// sum / avg 不能作用在比率 / 去重计数 / 最新值这类不可加的度量上）、平台能力（DSL 只能算到统一消费者粒度）。
+// 接入助手工具在 ⑮。
+// 结果 status：invalid（结构或硬性不过、口径不相容）> unsupported（mode 是 unsupported）> needs_clarification
+// （mode 是 clarify，或口径声明未知 / 需复核）> valid；mode 是 clarify / unsupported 时计划本身合法，
+// 但对话的下一步是追问或说明做不到，所以 status 直接取这两种。request 里 unit / timeMeaning / taxIncluded /
+// refundDeducted / currency 写 unknown / not_applicable 不算明确要求，跳过该项比较；含税 / 扣退款 / 币种的定义声明为
+// not_applicable（如订单数）视为相容。语义哈希读时现算，不写进条目、不存库（写进去会让 diffCatalog 判全部条目有改动）。
+// 纯函数：同样的计划与目录每次结果相同
+import { Ajv, type ValidateFunction } from 'ajv';
+import { CLAIM_TYPE_ORDER, CLAIM_TYPES, claimTypeLabel, claimValueLabel, type ClaimType } from '../../lib/semantic-claims';
+import { sha256 } from '../auth';
+import { stableJson } from '../knowledge/basis';
+import { describeSchemaError } from '../pipeline/mapping-spec';
+import { CONSUMER_ENTITY } from '../pipeline/dsl/metric-spec';
+import { claimsOf } from './ambiguity';
+import { expand, type Catalog, type CatalogEntry, type MetricEntry } from './index';
+import { stripEntryStats } from './versions';
+
+export type PlanMode = 'reuse_result' | 'draft_definition' | 'draft_query' | 'clarify' | 'unsupported';
+export const PLAN_MODES: readonly PlanMode[] = ['reuse_result', 'draft_definition', 'draft_query', 'clarify', 'unsupported'];
+
+/** 选中的条目：指标、标签、模板必须带 version 且与目录一致；实体、字段没有版本（带了也忽略） */
+export interface SelectedRef { id: string; version?: number; semanticHash: string }
+
+/** 用户的要求；unit / timeMeaning / taxIncluded / refundDeducted / currency 的取值限定在登记表（app/lib/semantic-claims.ts）里 */
+export interface PlanRequest {
+  asOf?: string;
+  grain?: string;
+  dimensions: string[];
+  population?: string;
+  unit?: (typeof CLAIM_TYPES.unit.values)[number]['value'];
+  timeMeaning?: (typeof CLAIM_TYPES.time_meaning.values)[number]['value'];
+  taxIncluded?: (typeof CLAIM_TYPES.tax_included.values)[number]['value'];
+  refundDeducted?: (typeof CLAIM_TYPES.refund_deducted.values)[number]['value'];
+  currency?: (typeof CLAIM_TYPES.currency.values)[number]['value'];
+  /** 用户明确要求的窗口天数 */
+  windowDays?: number;
+}
+
+/** aggregate 步骤的汇总方式：计划只声明「分组汇总」这一个动作，怎么汇总集中写在 agg 上 */
+export const AGGREGATE_FNS = ['sum', 'avg', 'count', 'min', 'max'] as const;
+export type AggregateFn = (typeof AGGREGATE_FNS)[number];
+
+/**
+ * 步骤的动作（受控枚举，设计文档 9.1），各自的输入输出：
+ * - fetch：selected 里条目的逐消费者结果——inputs ≥1，只能引用 selected 条目，不能引用步骤；
+ * - filter：按标签 / 条件收窄人群——inputs ≥1（步骤或条目）；
+ * - aggregate：把逐消费者的值按 request.dimensions 分组汇总（dimensions 为空就是全体汇总）——必带 agg，inputs 恰好 1 个；
+ * - compare：对比几个结果——inputs ≥2；
+ * - answer：给出回答——inputs ≥1（步骤或条目）
+ */
+export const PLAN_ACTIONS = ['fetch', 'filter', 'aggregate', 'compare', 'answer'] as const;
+export type PlanAction = (typeof PLAN_ACTIONS)[number];
+
+export interface PlanStep { id: string; action: PlanAction; inputs: string[]; agg?: AggregateFn }
+export interface PlanAssumption { text: string; evidenceId?: string; confirmed: boolean }
+
+/** 计划结构（设计文档 9.1），另加 request 的口径要求（unit 等五类）/ windowDays 与 unsupported 模式的 reason */
+export interface AnalysisPlan {
+  schemaVersion: 1;
+  mode: PlanMode;
+  selected: SelectedRef[];
+  request: PlanRequest;
+  steps: PlanStep[];
+  assumptions: PlanAssumption[];
+  questions: string[];
+  /** mode 为 unsupported 时必填：平台表达不了的原因与可行的下一步 */
+  reason?: string;
+  /** 为何选这些条目，给成员看（计划卡「为何选」） */
+  rationale?: string;
+  /** 检索到但没选的口径及原因，给成员看（计划卡「排除了哪些口径」）；id 也必须来自本轮检索，但不查可见目录、版本与哈希 */
+  excluded?: { id: string; reason: string }[];
+}
+
+export type PlanStatus = 'valid' | 'needs_clarification' | 'unsupported' | 'invalid';
+
+/** 一条问题：path 是 JSON 路径（点分隔，如 selected.0.version），entryId 是涉及的目录条目，next 是建议的下一步；
+ *  kind 是问题类型，给助手按结构判断用（isHiddenIssue），不随 message 文字翻译（ADR-0060） */
+export interface PlanIssue { path: string; entryId?: string; message: string; next?: string; kind?: 'hidden' }
+
+/** 校验结果：结构合法时 plan 是原样解析回的计划，否则为 null */
+export interface PlanCheck { status: PlanStatus; plan: AnalysisPlan | null; issues: PlanIssue[] }
+
+/** 语义哈希：去掉统计后的条目（stripEntryStats）稳定 JSON 的 sha256 */
+export const semanticHash = (e: CatalogEntry): string => sha256(stableJson(stripEntryStats(e)));
+
+/** 登记表里某种口径声明的全部取值 */
+const claimEnum = (t: ClaimType) => CLAIM_TYPES[t].values.map(v => v.value);
+
+/** 计划的 JSON Schema：clarify 必须有问题、unsupported 必须有原因 */
+export const PLAN_SCHEMA = {
+  type: 'object',
+  required: ['schemaVersion', 'mode', 'selected', 'request', 'steps', 'assumptions', 'questions'],
+  properties: {
+    schemaVersion: { enum: [1] },
+    mode: { enum: PLAN_MODES },
+    selected: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'semanticHash'],
+        properties: { id: { type: 'string', minLength: 1 }, version: { type: 'integer', minimum: 1 }, semanticHash: { type: 'string', minLength: 1 } },
+      },
+    },
+    request: {
+      type: 'object',
+      required: ['dimensions'],
+      properties: {
+        asOf: { type: 'string', minLength: 1 },
+        grain: { type: 'string', minLength: 1 },
+        dimensions: { type: 'array', items: { type: 'string', minLength: 1 } },
+        population: { type: 'string', minLength: 1 },
+        unit: { enum: claimEnum('unit') },
+        timeMeaning: { enum: claimEnum('time_meaning') },
+        taxIncluded: { enum: claimEnum('tax_included') },
+        refundDeducted: { enum: claimEnum('refund_deducted') },
+        currency: { enum: claimEnum('currency') },
+        windowDays: { type: 'integer', minimum: 1 },
+      },
+    },
+    steps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'action', 'inputs'],
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          action: { enum: PLAN_ACTIONS },
+          inputs: { type: 'array', items: { type: 'string', minLength: 1 } },
+          agg: { enum: AGGREGATE_FNS },
+        },
+        // 每种动作的输入约束（见 PLAN_ACTIONS 的注释）；aggregate 的 agg 必带、其他动作不许带
+        allOf: [
+          { if: { properties: { action: { const: 'aggregate' } }, required: ['action'] }, then: { required: ['agg'], properties: { inputs: { minItems: 1, maxItems: 1 } } } },
+          { if: { properties: { action: { not: { const: 'aggregate' } } }, required: ['action'] }, then: { not: { required: ['agg'] } } },
+          { if: { properties: { action: { enum: ['fetch', 'filter', 'answer'] } }, required: ['action'] }, then: { properties: { inputs: { minItems: 1 } } } },
+          { if: { properties: { action: { const: 'compare' } }, required: ['action'] }, then: { properties: { inputs: { minItems: 2 } } } },
+        ],
+      },
+    },
+    assumptions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['text', 'confirmed'],
+        properties: { text: { type: 'string', minLength: 1 }, evidenceId: { type: 'string' }, confirmed: { type: 'boolean' } },
+      },
+    },
+    questions: { type: 'array', items: { type: 'string', minLength: 1 } },
+    reason: { type: 'string', minLength: 1 },
+    rationale: { type: 'string', minLength: 1 },
+    excluded: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'reason'],
+        properties: { id: { type: 'string', minLength: 1 }, reason: { type: 'string', minLength: 1 } },
+      },
+    },
+  },
+  allOf: [
+    { if: { properties: { mode: { const: 'clarify' } }, required: ['mode'] }, then: { required: ['questions'], properties: { questions: { minItems: 1 } } } },
+    { if: { properties: { mode: { const: 'unsupported' } }, required: ['mode'] }, then: { required: ['reason'] } },
+  ],
+} as const;
+
+const validateSchema: ValidateFunction = new Ajv({ allErrors: true, strict: false }).compile(PLAN_SCHEMA);
+
+const SEVERITY: Record<PlanStatus, number> = { valid: 0, needs_clarification: 1, unsupported: 2, invalid: 3 };
+
+/** selected 与 excluded 的 id 并集：读回重新校验（计划卡、存草稿、填入工作台）把两类都当作检索过，带 excluded 的计划不会因此被判「不在本次检索结果里」 */
+export const planRetrievedIds = (plan: AnalysisPlan): Set<string> =>
+  new Set([...plan.selected.map(s => s.id), ...(plan.excluded ?? []).map(x => x.id)]);
+
+/** 计划合法时对话的下一步：clarify 要追问，unsupported 说明做不到，其余模式校验过了就是 valid */
+const modeStatus = (mode: PlanMode): PlanStatus => {
+  if (mode === 'clarify') return 'needs_clarification';
+  if (mode === 'unsupported') return 'unsupported';
+  return 'valid';
+};
+
+/**
+ * 校验一份分析计划。结构不合法时 plan 为 null；结构合法时原样解析回 plan，
+ * 硬性与口径的问题（若有）照样列出，status 取最严重的
+ */
+export function validatePlan(input: unknown, ctx: { catalog: Catalog; retrieved: ReadonlySet<string> }): PlanCheck {
+  const issues: PlanIssue[] = [];
+  if (!validateSchema(input)) {
+    const seen = new Set<string>();
+    for (const e of validateSchema.errors ?? []) {
+      const d = describeSchemaError(e);
+      if (!d) continue;
+      const issue = { path: d.path.join('.'), message: d.message };
+      if (seen.has(`${issue.path}\n${issue.message}`)) continue;
+      seen.add(`${issue.path}\n${issue.message}`);
+      issues.push(issue);
+    }
+    return { status: 'invalid', plan: null, issues };
+  }
+  const plan = input as AnalysisPlan;
+
+  // 步骤业务检查：id 不重复；inputs 只能引用前面出现的步骤或 selected 里的条目——引用自己或后面的步骤就是成环
+  const entryIds = new Set(plan.selected.map(s => s.id));
+  const stepAt = new Map<string, number>();
+  const structural = (path: string, message: string) => issues.push({ path, message });
+  for (const [i, step] of plan.steps.entries()) {
+    if (stepAt.has(step.id)) structural(`steps.${i}.id`, `步骤 id 重复：${step.id} 已在第 ${stepAt.get(step.id)} 步出现过`);
+    else stepAt.set(step.id, i);
+  }
+  for (const [i, step] of plan.steps.entries()) {
+    for (const [j, dep] of step.inputs.entries()) {
+      const at = stepAt.get(dep);
+      if (at === undefined && !entryIds.has(dep)) structural(`steps.${i}.inputs.${j}`, `inputs 引用了不存在的步骤或条目：${dep}`);
+      else if (at !== undefined && at >= i) {
+        structural(`steps.${i}.inputs.${j}`, at === i
+          ? `inputs 不能引用步骤自己（${dep}），会成环`
+          : `inputs 引用了第 ${at} 步才定义的步骤 ${dep}，会成环；只能引用前面出现的步骤或 selected 里的条目`);
+      } else if (step.action === 'fetch' && at !== undefined) {
+        structural(`steps.${i}.inputs.${j}`, `fetch 只能引用 selected 里的条目，${dep} 是步骤`);
+      }
+    }
+  }
+  if (issues.length) return { status: 'invalid', plan: null, issues };
+
+  // 硬性检查：引用的条目必须来自本次检索、在可见目录里，版本与语义哈希与当前一致
+  const KIND_LABEL: Record<string, string> = { metric: '指标', tag: '标签', template: '模板' };
+  let status = modeStatus(plan.mode);
+  const raise = (s: PlanStatus) => { if (SEVERITY[s] > SEVERITY[status]) status = s; };
+  for (const [i, s] of plan.selected.entries()) {
+    const e = expand(ctx.catalog, s.id);
+    if (!ctx.retrieved.has(s.id)) {
+      issues.push({ path: `selected.${i}.id`, entryId: s.id, message: '选中的条目不在本次检索结果里' });
+      raise('invalid');
+    }
+    if (!e) {
+      issues.push({ path: `selected.${i}.id`, entryId: s.id, message: '选中的条目不在可见目录里（无权限、未发布或已停用）', kind: 'hidden' });
+      raise('invalid');
+      continue;
+    }
+    if (e.kind === 'metric' || e.kind === 'tag' || e.kind === 'template') {
+      if (s.version === undefined) {
+        issues.push({ path: `selected.${i}.version`, entryId: s.id, message: `${KIND_LABEL[e.kind]}必须带 version` });
+        raise('invalid');
+      } else if (s.version !== e.version) {
+        issues.push({ path: `selected.${i}.version`, entryId: s.id, message: `版本不一致：计划里是 v${s.version}，目录里是 v${e.version}` });
+        raise('invalid');
+      }
+    }
+    if (s.semanticHash !== semanticHash(e)) {
+      issues.push({ path: `selected.${i}.semanticHash`, entryId: s.id, message: '语义哈希与当前目录不一致（条目内容变了）' });
+      raise('invalid');
+    }
+  }
+
+  // excluded（#539）只是说明检索到但没选的口径：只查 id 来自本次检索、不与 selected 重复；不查可见目录、版本与哈希，
+  // id 也不进 entryIds——步骤 inputs 不能引用被排除的条目（上面的结构检查只认 selected）
+  for (const [i, x] of plan.excluded?.entries() ?? []) {
+    if (!ctx.retrieved.has(x.id)) {
+      issues.push({ path: `excluded.${i}.id`, entryId: x.id, message: '排除的条目不在本次检索结果里' });
+      raise('invalid');
+    }
+    if (entryIds.has(x.id)) {
+      issues.push({ path: `excluded.${i}.id`, entryId: x.id, message: '同一条目不能既选中又排除' });
+      raise('invalid');
+    }
+  }
+
+  // 口径检查：reuse_result 与 draft_query 选中的指标比较五类口径声明（draft_query 以指标为口径依据写 SQL，照抄就带错，
+  // #1184），窗口天数只对 reuse_result；request 没提的口径不检查
+  const NEXT_DRAFT = '改选口径匹配的定义，或改为 draft_definition 起草新定义';
+  const REQUEST_FIELD = {
+    unit: 'unit',
+    time_meaning: 'timeMeaning',
+    tax_included: 'taxIncluded',
+    refund_deducted: 'refundDeducted',
+    currency: 'currency',
+  } as const satisfies Record<ClaimType, keyof PlanRequest>;
+  const checkClaim = (type: ClaimType, e: MetricEntry) => {
+    const asked = plan.request[REQUEST_FIELD[type]];
+    if (asked === undefined || asked === 'unknown' || asked === 'not_applicable') return;
+    const label = claimTypeLabel(type);
+    const declared = claimsOf(e).get(type) ?? 'unknown';
+    // 含税 / 扣退款 / 币种对这个指标不适用（如订单数）时，任何要求都相容；unit / time_meaning 维持「不相等就不合」
+    if (declared === 'not_applicable' && type !== 'unit' && type !== 'time_meaning') return;
+    if (declared === 'unknown') {
+      const member = e.knowledge?.claims?.find(c => c.type === type);
+      let why: string;
+      if (member?.needsReview) why = member.previous ? `需复核（原为「${claimValueLabel(type, member.previous)}」，依据已变）` : '需复核（依据已变）';
+      else if (member) why = '成员声明为未知';
+      else why = '未声明';
+      issues.push({ path: `request.${REQUEST_FIELD[type]}`, entryId: e.id, message: `定义的「${label}」口径未知：${why}`, next: `先追问成员确认${label}口径` });
+      raise('needs_clarification');
+      return;
+    }
+    if (declared !== asked) {
+      issues.push({
+        path: `request.${REQUEST_FIELD[type]}`,
+        entryId: e.id,
+        message: `${label}口径不相容：要求「${claimValueLabel(type, asked)}」，定义声明「${claimValueLabel(type, declared)}」`,
+        next: NEXT_DRAFT,
+      });
+      raise('invalid');
+    }
+  };
+  if (plan.mode === 'reuse_result' || plan.mode === 'draft_query') {
+    for (const s of plan.selected) {
+      const e = expand(ctx.catalog, s.id);
+      if (e?.kind !== 'metric') continue;
+      for (const type of CLAIM_TYPE_ORDER) checkClaim(type, e);
+      if (plan.mode === 'reuse_result' && plan.request.windowDays !== undefined) {
+        const days = e.window?.days;
+        let message: string;
+        if (days === undefined) message = `要求近 ${plan.request.windowDays} 天，定义没有时间窗口`;
+        else if (days !== plan.request.windowDays) message = `要求近 ${plan.request.windowDays} 天，定义的窗口是 ${days} 天`;
+        else continue;
+        issues.push({ path: 'request.windowDays', entryId: e.id, message, next: NEXT_DRAFT });
+        raise('invalid');
+      }
+    }
+  }
+
+  // 可加性检查（ADR-0050）：比率、去重计数、最新 / 最早值不能在分组上直接求和或平均——沿 inputs 追到 selected 条目
+  // （传递闭包；结构检查已保证只引用前面的步骤或条目，天然无环），度量前缀（measureText 的 agg(…)）不可加就报。
+  // dimensions 为空（对全体汇总）同样算，所有 mode 都查
+  const NON_ADDITIVE: Record<string, { label: string; remedy: string }> = {
+    ratio: { label: '比率', remedy: '要分别汇总分子与分母再相除，改用 draft_query' },
+    count_distinct: { label: '去重计数', remedy: '要在分组上重新去重，改用 draft_query' },
+    latest: { label: '最新值', remedy: '要改用 min / max，或改用 draft_query' },
+    earliest: { label: '最早值', remedy: '要改用 min / max，或改用 draft_query' },
+  };
+  /** 从步骤或条目出发沿 inputs 可达的 selected 条目（seen 只作兜底，结构检查已保证无环） */
+  const reachedEntries = (id: string, seen: Set<string> = new Set()): string[] => {
+    if (seen.has(id)) return [];
+    seen.add(id);
+    const at = stepAt.get(id);
+    return at === undefined ? [id] : plan.steps[at]!.inputs.flatMap(dep => reachedEntries(dep, seen));
+  };
+  for (const [i, step] of plan.steps.entries()) {
+    if (step.action !== 'aggregate' || (step.agg !== 'sum' && step.agg !== 'avg')) continue;
+    const bad = new Map<string, { kind: string; measure: string }>();
+    for (const dep of step.inputs) {
+      for (const id of reachedEntries(dep)) {
+        if (bad.has(id)) continue;
+        const e = expand(ctx.catalog, id);
+        if (e?.kind !== 'metric') continue;
+        const kind = /^(\w+)\(/.exec(e.measure)?.[1];
+        if (kind && NON_ADDITIVE[kind]) bad.set(id, { kind, measure: e.measure });
+      }
+    }
+    for (const [id, { kind, measure }] of bad) {
+      issues.push({
+        path: `steps.${i}.agg`,
+        entryId: id,
+        message: `${NON_ADDITIVE[kind]!.label}不能${step.agg === 'sum' ? '在分组上求和' : '在分组上求平均'}（${id} 的度量是 ${measure}）：${NON_ADDITIVE[kind]!.remedy}`,
+      });
+      raise('invalid');
+    }
+  }
+
+  // 平台能力检查（ADR-0050）：DSL 只能算到统一消费者粒度，消费者以外的粒度只能走 draft_query 起草工作台 SQL。
+  // 只看 request.grain——consumer.city 这类消费者属性维度是 DSL 支持的，不算换粒度；clarify / unsupported 模式的计划本身就是在追问或说明做不到，不查
+  if ((plan.mode === 'reuse_result' || plan.mode === 'draft_definition')
+    && plan.request.grain !== undefined && plan.request.grain !== CONSUMER_ENTITY) {
+    issues.push({
+      path: 'request.grain',
+      message: `DSL 只能算到统一消费者粒度，算不了「${plan.request.grain}」粒度`,
+      next: '改用 draft_query 起草工作台 SQL，按这个粒度汇总',
+    });
+    raise('unsupported');
+  }
+
+  return { status, plan, issues };
+}

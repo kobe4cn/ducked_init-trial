@@ -1,0 +1,15 @@
+kind: tag
+request: 近 365 天下单至少 12 次的是 frequent，其余是 normal
+expected:
+  metric: order_count_365d
+  rules:
+    - value: frequent
+      when: { gte: 12 }
+  default: normal
+failure_type: b
+covers: [same-name]
+retrieval:
+  candidates: [metric:order_count_365d]
+  forbidden: [metric:paid_order_count_365d]
+  ambiguous: false
+clarify: null

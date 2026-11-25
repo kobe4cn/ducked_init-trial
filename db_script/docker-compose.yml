@@ -1,0 +1,84 @@
+# 本地对象存储（二选一）+ 可选的 PostgreSQL
+#   默认：SeaweedFS          docker compose up -d
+#   备选：RustFS             docker compose --profile rustfs up -d rustfs rustfs-bucket
+#   没有现成 PG 时：         docker compose --profile pg up -d postgres
+#   MongoDB 数据源（开发 / 测试）：docker compose --profile mongo up -d mongodb
+# SeaweedFS 固定 4.50，与 CI（.github/workflows/ci.yml）一致，升级时两处一起改（ADR-0008）。
+# 本地卷若是用 :latest 拉起来的，里面的数据可能比 4.50 新：降级前先备份或重建 seaweedfs-data 卷。
+
+services:
+  # ---------------- SeaweedFS（Apache-2.0，推荐）----------------
+  # 账号由 SeaweedFS 自己保存在 filer 中（不用静态 -s3.config 文件），平台账号经 AWS_* 注入；
+  # 开启 IAM API 写入，平台开通租户时用它建每个租户只能访问自己前缀的账号（ADR-0008）
+  # 卷配置三处一致：compose / CI / start.sh（每桶首写 1 卷、-volume.max=2000），见 #687
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.50
+    command: >
+      server -dir=/data -ip.bind=0.0.0.0
+      -s3 -s3.port=8333 -s3.iam.readOnly=false
+      -master.volumeSizeLimitMB=1024 -volume.max=2000
+    environment:
+      AWS_ACCESS_KEY_ID: crm
+      AWS_SECRET_ACCESS_KEY: crm-secret
+    ports:
+      - "8333:8333"   # S3 API
+      - "9333:9333"   # master 管理页
+      - "8888:8888"   # filer 浏览页
+    volumes:
+      - seaweedfs-data:/data
+      - ./seaweedfs:/etc/seaweedfs:ro   # master.toml：每桶首写 1 卷（#687）
+    restart: unless-stopped
+
+  # 创建存储桶 crm-lake（执行一次后退出）
+  create-bucket:
+    image: amazon/aws-cli:latest
+    depends_on: [seaweedfs]
+    environment:
+      AWS_ACCESS_KEY_ID: crm
+      AWS_SECRET_ACCESS_KEY: crm-secret
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: >
+      sh -c "until aws --endpoint-url http://seaweedfs:8333 s3 ls >/dev/null 2>&1; do sleep 2; done;
+             aws --endpoint-url http://seaweedfs:8333 s3 mb s3://crm-lake || true;
+             aws --endpoint-url http://seaweedfs:8333 s3 ls"
+    restart: "no"
+
+   # ---------------- PostgreSQL（已有容器可忽略）----------------
+  postgres:
+    profiles: [pg]
+    # 带 pgvector 扩展（外部向量存储的契约用例要用，#850）；用 trixie 版：postgres:17 现在基于 Debian trixie，pgvector/pgvector:pg17 默认基于 bookworm，glibc 版本不同、排序规则版本对不上，沿用老卷会报 collation version mismatch
+    image: pgvector/pgvector:pg17-trixie
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: crm
+      POSTGRES_DB: crm
+    # 批量导入亿级数据时的推荐参数（仅限开发/压测环境）；max_connections=600：Sandcastle 门槛的完整测试 8 个 worker（约 300）+ 另一个沙箱 4 个 worker（约 150）+ 余量（本地默认 8 个 worker 要 300，vitest.config.ts）
+    command: >
+      postgres -c shared_buffers=2GB -c max_wal_size=16GB -c checkpoint_timeout=30min
+               -c synchronous_commit=off -c maintenance_work_mem=2GB -c max_parallel_maintenance_workers=4
+               -c max_connections=600
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    shm_size: 1g
+    restart: unless-stopped
+
+  # ---------------- MongoDB（数据源的开发与测试）----------------
+  # 开启访问控制：root 账号 crm / crm-secret（TEST_MONGO_URL 用它建测试库与测试账号）
+  mongodb:
+    profiles: [mongo]
+    image: mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: crm
+      MONGO_INITDB_ROOT_PASSWORD: crm-secret
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    restart: unless-stopped
+
+volumes:
+  seaweedfs-data:
+  pg-data:
+  mongodb-data:

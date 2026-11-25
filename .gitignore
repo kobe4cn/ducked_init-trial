@@ -1,0 +1,30 @@
+.DS_Store
+.env
+node_modules/
+
+# React Router
+/.react-router/
+/build/
+/data/
+/wasm/public/app.js
+.env.test
+
+# Agent scratch space (logs, drafts, probes)
+.scratch/
+# Generated RFM seed data and credentials
+scripts/rfm-seed/out/
+scripts/crm-seed/out/
+scripts/fmcg-seed/out/
+scripts/eval-mapping/out/
+scripts/eval-requirements/out/
+scripts/eval-assertions/out/
+scripts/eval-workbench-draft/out/
+scripts/eval-interpret/out/
+scripts/eval-knowledge-import/out/
+
+# Sandcastle 沙箱里的浏览器验收：截图与结论（由 .sandcastle/main.ts 拷出附到 PR），playwright-cli 的会话文件
+.browser-check/
+.playwright-cli/
+
+# Sandcastle 沙箱里 implementer 写的验收说明（由 .sandcastle/main.ts 读进 PR 正文）
+.pr-notes/
