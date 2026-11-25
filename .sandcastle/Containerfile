@@ -29,6 +29,10 @@ RUN npm install -g @playwright/cli@0.1.23 \
   && chmod -R a+rX /ms-playwright \
   && rm -rf /var/lib/apt/lists/*
 
+# 包管理器
+# Package manager
+RUN npm install -g pnpm@12.6.0
+
 # 对齐 UID/GID 的构建参数：sandcastle 建镜像时默认取宿主机用户的 UID/GID，
 # 镜像里建的文件和挂载进来的文件属于同一个用户，运行时不用 chown。
 # Build-args for UID/GID alignment: sandcastle docker build-image

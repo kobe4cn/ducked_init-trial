@@ -36,7 +36,7 @@ export default defineProject({
   install: {
     // 沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）
     // Install dependencies once the sandbox is ready (the container is linux; native packages copied from the host may not work)
-    onSandboxReady: "npx -y pnpm@12.6.0 install --frozen-lockfile",
+    onSandboxReady: "pnpm install --frozen-lockfile",
     copyToWorktree: ["node_modules"],
   },
 
@@ -72,7 +72,7 @@ export default defineProject({
   gate: {
     // 合并门槛：退出码 0 算通过。输出约定（GATE_TIER / GATE_FLAKY，可以不用）见 docs/config.zh-CN.md。
     // Merge gate: exit code 0 means pass. Output conventions (GATE_TIER / GATE_FLAKY, optional) are in docs/config.md.
-    script: () => "pnpm typecheck && pnpm test",
+    script: () => "exec 2>&1; pnpm typecheck && pnpm test",
     testFile: /\S+\.(test|spec)\.[cm]?[jt]sx?/,
     typecheck: "pnpm typecheck",
   },
