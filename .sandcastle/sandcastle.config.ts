@@ -28,7 +28,8 @@ export default defineProject({
   language: "zh",
   // 试跑期：只开 PR 不合并、一次一张。按 docs/onboarding-checklist.zh-CN.md 走完前几张票再打开自动合并、调高并行数。
   // Trial period: open PRs without merging, one ticket at a time. Follow docs/onboarding-checklist.md through the first few tickets before enabling auto-merge and raising parallelism.
-  autoMerge: false,
+  autoMerge: true,
+  mainCheckEvery: 2,
   // 同时实现几张票：受测试依赖的服务（连接数）与机器负载限制
   // How many tickets to implement at once: limited by the services the tests use (connections) and machine load
   maxParallel: 1,
@@ -72,7 +73,7 @@ export default defineProject({
   gate: {
     // 合并门槛：退出码 0 算通过。输出约定（GATE_TIER / GATE_FLAKY，可以不用）见 docs/config.zh-CN.md。
     // Merge gate: exit code 0 means pass. Output conventions (GATE_TIER / GATE_FLAKY, optional) are in docs/config.md.
-    script: () => "exec 2>&1; pnpm typecheck && pnpm test",
+    script: ({ baseRef }) => `sh scripts/sandcastle-gate.sh ${baseRef}`,
     testFile: /\S+\.(test|spec)\.[cm]?[jt]sx?/,
     typecheck: "pnpm typecheck",
   },
