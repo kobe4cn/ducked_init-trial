@@ -640,6 +640,82 @@ describe('按用途选档位（ADR-0055）', () => {
     expect((await calls(acme))[0]).toMatchObject({ model: 'deepseek-reasoner', route: 'reasoning', fallbackReason: null });
   });
 
+  it('LLM_PURPOSE_TIER_OVERRIDES 把 metric_parse 改到 reasoning 档后它用 reasoning 档的模型，其余用途照旧', async () => {
+    const acme = await newTenant('acme');
+    platformDefault(BASE_WITH_SLASH);
+    platformTier('reasoning', 'qwen-max');
+    platformTier('fast', 'qwen-turbo');
+    vi.stubEnv('LLM_PURPOSE_TIER_OVERRIDES', JSON.stringify({ metric_parse: 'reasoning' }));
+    const { received } = fakeLlm(setLlmFetch, () => json({ table: 'orders' }, USAGE));
+
+    await chatJson(acme, 'metric_parse', MESSAGES, SCHEMA);
+    await chatJson(acme, 'assertion_draft', MESSAGES, SCHEMA);
+
+    expect(received.map(r => r.body.model)).toEqual(['qwen-max', 'qwen-turbo']);
+    const rows = await calls(acme);
+    expect(rows[0]).toMatchObject({ purpose: 'metric_parse', model: 'qwen-max', route: 'reasoning', fallbackReason: null });
+    expect(rows[1]).toMatchObject({ purpose: 'assertion_draft', model: 'qwen-turbo', route: 'fast', fallbackReason: null });
+  });
+
+  it('LLM_PURPOSE_TIER_OVERRIDES 里未知用途、未知档位、不分档用途各告警一次并忽略，合法项照常生效', async () => {
+    const acme = await newTenant('acme');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    platformDefault(BASE_WITH_SLASH);
+    platformTier('reasoning', 'qwen-max');
+    vi.stubEnv('LLM_PURPOSE_TIER_OVERRIDES', JSON.stringify({
+      no_such_purpose: 'reasoning', assertion_draft: 'slow', embedding: 'reasoning', connectivity: 'reasoning', workbench_interpret: 'reasoning',
+    }));
+    const { received } = fakeLlm(setLlmFetch, () => json({ table: 'orders' }, USAGE));
+
+    await chatJson(acme, 'assertion_draft', MESSAGES, SCHEMA);
+    expect(received[0].body.model).toBe('qwen-plus');
+    expect((await calls(acme))[0]).toMatchObject({ route: 'fast', fallbackReason: 'unbound' });
+    const warned = warn.mock.calls.map(c => String(c[0]));
+    expect(warned).toHaveLength(4);
+    expect(warned.every(m => m.includes('LLM_PURPOSE_TIER_OVERRIDES'))).toBe(true);
+    for (const bad of ['no_such_purpose', '"slow"', 'embedding', 'connectivity']) expect(warned.some(m => m.includes(bad))).toBe(true);
+
+    await chatJson(acme, 'connectivity', MESSAGES, SCHEMA);
+    await chatJson(acme, 'workbench_interpret', MESSAGES, SCHEMA);
+    expect(received.slice(1).map(r => r.body.model)).toEqual(['qwen-plus', 'qwen-max']);
+    const rows = await calls(acme);
+    expect(rows[1]).toMatchObject({ purpose: 'connectivity', route: null });
+    expect(rows[2]).toMatchObject({ purpose: 'workbench_interpret', route: 'reasoning', fallbackReason: null });
+    warn.mockRestore();
+  });
+
+  it('LLM_PURPOSE_TIER_OVERRIDES 不是合法 JSON 对象时告警并整体忽略，用途按默认分档', async () => {
+    const acme = await newTenant('acme');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    platformDefault(BASE_WITH_SLASH);
+    platformTier('reasoning', 'qwen-max');
+    const { received } = fakeLlm(setLlmFetch, () => json({ table: 'orders' }, USAGE));
+
+    for (const raw of ['{metric_parse: reasoning', '["metric_parse"]']) {
+      vi.stubEnv('LLM_PURPOSE_TIER_OVERRIDES', raw);
+      await chatJson(acme, 'metric_parse', MESSAGES, SCHEMA);
+    }
+
+    expect(received.map(r => r.body.model)).toEqual(['qwen-plus', 'qwen-plus']);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[0][0])).toContain('LLM_PURPOSE_TIER_OVERRIDES');
+    warn.mockRestore();
+  });
+
+  it('LLM_PURPOSE_TIER_OVERRIDES 对租户自配的档位同样生效', async () => {
+    const acme = await newTenant('acme');
+    platformDefault(BASE_WITH_SLASH);
+    await tenantProvider(acme, { reasoning: { model: 'deepseek-reasoner' } });
+    vi.stubEnv('LLM_PURPOSE_TIER_OVERRIDES', JSON.stringify({ assertion_draft: 'reasoning' }));
+    const { received } = fakeLlm(setLlmFetch, () => json({ table: 'orders' }, USAGE));
+
+    await chatJson(acme, 'assertion_draft', MESSAGES, SCHEMA);
+
+    expect(received[0].url).toBe('https://tenant.example.com/v1/chat/completions');
+    expect(received[0].body.model).toBe('deepseek-reasoner');
+    expect((await calls(acme))[0]).toMatchObject({ purpose: 'assertion_draft', model: 'deepseek-reasoner', route: 'reasoning', fallbackReason: null });
+  });
+
   it('租户只绑了 fast 档时：reasoning 用途仍用租户默认并记 unbound，fast 用途用 fast 档的模型', async () => {
     const acme = await newTenant('acme');
     platformDefault(BASE_WITH_SLASH);

@@ -513,6 +513,23 @@ describe('模型服务页', () => {
     expect((await connectivityCalls(acme)).map(c => c.route).sort()).toEqual(['fast', 'fast', null].sort());
   });
 
+  it('LLM_PURPOSE_TIER_OVERRIDES 把断言草稿改到 reasoning 后，页面的分档说明把它列在推理档下、快速档不再有它', async () => {
+    await newTenant('acme');
+    const admin = await loginAs(app, 'admin@acme.com');
+    const hint = (page: string, tier: string) => new RegExp(`data-tier-purposes="${tier}"[^>]*>([^<]*)<`).exec(page)?.[1] ?? '';
+
+    const before = await (await admin.get('/model-provider')).text();
+    expect(hint(before, 'fast')).toContain('断言草稿');
+    expect(hint(before, 'reasoning')).not.toContain('断言草稿');
+
+    vi.stubEnv('LLM_PURPOSE_TIER_OVERRIDES', JSON.stringify({ assertion_draft: 'reasoning' }));
+    const after = await (await admin.get('/model-provider')).text();
+    expect(hint(after, 'reasoning')).toContain('断言草稿');
+    expect(hint(after, 'reasoning')).toContain('AI 助手');
+    expect(hint(after, 'fast')).not.toContain('断言草稿');
+    expect(hint(after, 'fast')).toContain('工作台结果解读');
+  });
+
   it('测试连通性时一并探测工具调用：返回 tool_calls 显示支持，400 提示不支持，只回文本提示没能确认，连通结果照旧；每次记一条 tool_probe', async () => {
     const acme = await newTenant('acme');
     const admin = await loginAs(app, 'admin@acme.com');
