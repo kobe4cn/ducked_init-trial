@@ -10,6 +10,7 @@
 // - 结构：以核对时实时读取的源表结构为基准，与原始层的列对照。
 // - 数据量：有主键的表比对源端主键全集与原始层回放后的当前主键（与每日主键比对同一机制，但不写入）；没有主键的表比较行数
 import type { DuckDBConnection } from '@duckdb/node-api';
+import { MsgError, msg } from '../../lib/i18n';
 import type { LakeCoverage } from '../../lib/sources';
 import type { EngineLimits, TenantLakeSession } from './lake-engine';
 import { estimatedRows, primaryKeys, writeGrants, type SourceSpec, type SourceTable } from './source-engine';
@@ -333,9 +334,11 @@ export async function verifySourceLake(
   redact: (message: string) => string,
 ): Promise<VerifyRecord[]> {
   const { con, source } = session;
-  if (!source) throw new Error('数据源没有挂载');
+  if (!source) throw new MsgError(msg('数据源没有挂载'));
   const writable = await writeGrants({ con, mongo: source.mongo }, spec);
-  if (writable.length) throw new Error(`账号可以写入数据源（${writable.map(g => g.object).join('、')}），平台只使用只读账号，请更换账号`);
+  if (writable.length) {
+    throw new MsgError(msg('账号可以写入数据源（{objects}），平台只使用只读账号，请更换账号', { objects: writable.map(g => g.object).join('、') }));
+  }
   const live = new Map((await source.tables()).map(t => [t.name, t]));
   const primary = await primaryKeys(con, spec, [...live.values()]);
   const estimates = await estimatedRows(con, spec);

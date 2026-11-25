@@ -13,7 +13,8 @@ import { bronzeSchema } from '../../app/.server/pipeline/sync-engine';
 import { getSyncStatus, syncSource } from '../../app/.server/source-sync';
 import { enqueueDueVerifies, getVerifyStatus, verifySource } from '../../app/.server/source-verify';
 import { confirmKey, confirmWatermark, registerSource, SourceError, setSyncScope } from '../../app/.server/sources';
-import { listTasks } from '../../app/.server/tasks';
+import { getTask, listTasks, taskErrorText } from '../../app/.server/tasks';
+import { formatServer } from '../../app/.server/i18n';
 import { suspendTenant } from '../../app/.server/tenants';
 import { resetDb } from '../http/harness';
 import { drain, memberOf, newTenant, selectAllTables } from './fixtures';
@@ -246,6 +247,28 @@ describe('数据量', () => {
     const regions = tableOf(await verify(engineer, id), 'regions');
     expect(regions).toMatchObject({ coverage: 'in_lake', outOfScope: true, ok: true, sourceRows: 3 });
     expect(regions.data).toBeUndefined();
+  });
+});
+
+describe('核对任务的失败原因（ADR-0060）', () => {
+  it('同步后账号又被授予写权限时核对失败：中文 error 与原句逐字相同，error_msg 带句式与对象名，英文界面出英文；旧任务（无句式）仍显示中文', async () => {
+    const { engineer, id } = await syncedPgSource();
+    await grantOnSource(`GRANT DELETE ON shop.regions TO ${READER.user}`);
+    const queued = await verifySource(engineer, id);
+    await drain();
+
+    const task = await getTask(queued.id);
+    expect(task.status).toBe('failed');
+    expect(task.error).toBe('账号可以写入数据源（shop.regions），平台只使用只读账号，请更换账号');
+    expect(task.errorMsg).toEqual({ key: '账号可以写入数据源（{objects}），平台只使用只读账号，请更换账号', params: { objects: 'shop.regions' } });
+    expect(taskErrorText('zh-CN', task)).toBe(task.error);
+    const en = taskErrorText('en', task)!;
+    expect(en).toContain('shop.regions');
+    expect(en).not.toMatch(/[\u4e00-\u9fff（]/);
+    expect(formatServer('en', task.errorMsg!)).toBe(en);
+
+    // 旧任务（改造前写入，error_msg 为空）：任何界面都原样显示中文
+    expect(taskErrorText('en', { error: task.error, errorMsg: null })).toBe(task.error);
   });
 });
 
