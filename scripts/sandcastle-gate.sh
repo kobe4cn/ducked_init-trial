@@ -3,6 +3,8 @@
 # - GATE_FULL=1 或改了全局文件（依赖、vitest 配置、测试 setup、迁移）时跑完整测试，否则 vitest related 只跑受影响的测试。
 # - 失败的测试文件逐个单独重跑；都过了就输出重跑的文件、GATE_FLAKY、首次失败摘要，退出 0。
 exec 2>&1
+# 关掉颜色：失败行的匹配和 PR 正文都要纯文本
+export NO_COLOR=1 FORCE_COLOR=0
 base="${1:-origin/main}"
 pnpm typecheck || exit 1
 
