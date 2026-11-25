@@ -8,6 +8,7 @@ import type { Route } from './+types/model-provider';
 import { requirePermission } from '~/.server/access';
 import { prefetchEmbeddings } from '~/.server/catalog/versions';
 import { errorTextFor, formatServer } from '~/.server/i18n';
+import type { LlmPurpose } from '~/.server/llm';
 import { getLocale } from '~/.server/locale';
 import {
   getModelProvider, ModelProviderError, resetEmbeddingProvider, resetModelProvider, resetTierProvider, SAMPLE_ROWS, saveEmbeddingProvider,
@@ -166,11 +167,23 @@ function EmbeddingFillStatus({ fill }: { fill: { at: string | null; error: strin
   return null;
 }
 
-/** 每档的名字与它管哪些用途（ADR-0055 的 PURPOSE_TIER 决定，页面只做说明） */
-const tierLabel = (t: T, tier: 'fast' | 'reasoning') => ({
-  fast: { title: t('快速档（fast）'), hint: t('断言草稿、工作台结果解读、一句话解析这类要快的用途') },
-  reasoning: { title: t('推理档（reasoning）'), hint: t('AI 助手、起草映射、指标、标签这类要推理的用途') },
+/** 每档的名字（ADR-0055）；它管哪些用途由 loader 给的生效分档（含 LLM_PURPOSE_TIER_OVERRIDES）决定，见 purposeHint */
+const tierTitle = (t: T, tier: 'fast' | 'reasoning') => ({
+  fast: t('快速档（fast）'),
+  reasoning: t('推理档（reasoning）'),
 })[tier];
+
+/** 用途给人看的名字：界面文案不放进 llm.ts（server 模块不引入界面文字） */
+const purposeLabel = (t: T, purpose: LlmPurpose) => ({
+  connectivity: t('连通性测试'), tool_probe: t('工具调用探测'), embedding: t('向量化'),
+  assistant: t('AI 助手'), mapping_draft: t('映射草稿'), metric_draft: t('指标草稿'), tag_draft: t('标签草稿'),
+  workbench_draft: t('工作台草稿'), assertion_draft: t('断言草稿'), workbench_interpret: t('工作台结果解读'),
+  knowledge_proposal: t('知识建议'), knowledge_import: t('知识导入'), metric_parse: t('指标解析'),
+} satisfies Record<LlmPurpose, string>)[purpose];
+
+const purposeHint = (t: T, purposes: LlmPurpose[]) => purposes.length
+  ? t('管这些用途：{purposes}', { purposes: purposes.map(p => purposeLabel(t, p)).join(t('、')) })
+  : t('当前没有用途属于这一档');
 
 /** 连通测试耗时超过 LLM_TIMEOUT_SECONDS 一半时的提示（#1213）：amber 加图标，颜色不是唯一信号 */
 function SlowHint({ which }: { which: 'default' | 'fast' | 'reasoning' }) {
@@ -185,7 +198,7 @@ function SlowHint({ which }: { which: 'default' | 'fast' | 'reasoning' }) {
 /** 连通测试里一档的一行（#1213）：没绑定显示「使用默认」，成功显示模型与耗时，失败显示抹掉 Key 的错误 */
 function TierConnectivityRow({ tier, result }: { tier: 'fast' | 'reasoning'; result: TierConnectivity }) {
   const t = useT();
-  const title = tierLabel(t, tier).title;
+  const title = tierTitle(t, tier);
   const state = (value: 'ok' | 'failed' | 'default') => ({ [`data-connectivity-${tier}`]: value });
   if (result.ok === 'default') {
     return <div {...state('default')} className="text-muted-foreground">{t('{kind}：{state}', { kind: title, state: t('使用默认') })}</div>;
@@ -224,14 +237,15 @@ function ChatExtraField({ id, defaultValue, children }: { id: string; defaultVal
 }
 
 /** 「按用途选模型」卡片里的一档：当前绑定 + 换模型的表单。chatReady 是本租户的模型服务（chat 三项）是否已保存，没有时档位无从生效 */
-function TierSection({ tier, state, chatReady, submitting }: {
+function TierSection({ tier, state, purposes, chatReady, submitting }: {
   tier: 'fast' | 'reasoning';
+  purposes: LlmPurpose[];
   state: { model: string | null; baseUrl: string | null; apiKeySet: boolean; chatExtra: string | null };
   chatReady: boolean;
   submitting: boolean;
 }) {
   const t = useT();
-  const label = tierLabel(t, tier);
+  const title = tierTitle(t, tier);
   const bound = Boolean(state.model);
   let bindingText: string;
   if (!bound) bindingText = t('使用默认');
@@ -241,16 +255,16 @@ function TierSection({ tier, state, chatReady, submitting }: {
     <div className="space-y-3 border-t pt-4 first:border-t-0 first:pt-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="font-medium">{label.title}</h3>
+          <h3 className="font-medium">{title}</h3>
           <p className="text-sm text-slate-500" {...{ [`data-tier-${tier}`]: bound ? 'tenant' : 'default' }}>
             {bindingText}
           </p>
-          <p className="text-sm text-slate-400">{label.hint}</p>
+          <p data-tier-purposes={tier} className="text-sm text-slate-400">{purposeHint(t, purposes)}</p>
         </div>
         {bound && (
           <Form
             method="post"
-            onSubmit={e => { if (!confirm(t('确定恢复{tier}的默认？将清空该档的模型、端点与 API Key。', { tier: label.title }))) e.preventDefault(); }}
+            onSubmit={e => { if (!confirm(t('确定恢复{tier}的默认？将清空该档的模型、端点与 API Key。', { tier: title }))) e.preventDefault(); }}
           >
             <input type="hidden" name="intent" value="tier_reset" />
             <input type="hidden" name="tier" value={tier} />
@@ -573,8 +587,8 @@ export default function ModelProvider({ loaderData, actionData }: Route.Componen
             ? t('两档可各自换模型；端点留空时沿用本租户的端点与 Key。')
             : t('先保存本租户的模型服务后档位才生效。')}
         </SectionHeader>
-        <TierSection tier="fast" state={provider.tiers.fast} chatReady={provider.source === 'tenant'} submitting={submitting} />
-        <TierSection tier="reasoning" state={provider.tiers.reasoning} chatReady={provider.source === 'tenant'} submitting={submitting} />
+        <TierSection tier="fast" state={provider.tiers.fast} purposes={provider.purposeTiers.fast} chatReady={provider.source === 'tenant'} submitting={submitting} />
+        <TierSection tier="reasoning" state={provider.tiers.reasoning} purposes={provider.purposeTiers.reasoning} chatReady={provider.source === 'tenant'} submitting={submitting} />
       </div>
 
       <div className="max-w-2xl space-y-4 rounded-2xl border bg-white p-6 shadow-sm">

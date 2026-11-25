@@ -1,5 +1,8 @@
 {
   "API Key 不存在或已吊销": "API Key not found or revoked",
+  "LLM_PURPOSE_TIER_OVERRIDES 不是合法的 JSON 对象，已忽略": "LLM_PURPOSE_TIER_OVERRIDES is not a valid JSON object; ignored",
+  "LLM_PURPOSE_TIER_OVERRIDES 里 {key} 的档位 {value} 只能是 fast 或 reasoning，已忽略": "LLM_PURPOSE_TIER_OVERRIDES: tier {value} for {key} must be fast or reasoning; ignored",
+  "LLM_PURPOSE_TIER_OVERRIDES 里的用途 {key} 不存在或不分档，已忽略": "LLM_PURPOSE_TIER_OVERRIDES: purpose {key} does not exist or is not tiered; ignored",
   "YAML 有语法错误（{message}），改好之前表单无法显示。": "The YAML has a syntax error ({message}); the form cannot be shown until it is fixed.",
   "YAML 有语法错误（第 {line} 行：{message}），改好之前表单无法显示。": "The YAML has a syntax error (line {line}: {message}); the form cannot be shown until it is fixed.",
   "YAML 语法错误：{message}，请在 YAML 里修改": "YAML syntax error: {message}; edit it in the YAML",

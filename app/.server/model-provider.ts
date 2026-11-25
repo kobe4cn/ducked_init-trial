@@ -19,8 +19,8 @@ import { platformStore } from './catalog/vector-store';
 import { getDb } from './db/client';
 import { modelProviders } from './db/schema';
 import {
-  CHAT_EXTRA_PROTECTED, chatJson, chatJsonWith, chatTools, chatToolsWith, embed, embeddingSource, LlmError, MODEL_PROVIDER_CONTEXT, parseChatExtraObject, providerSource,
-  resolveEmbeddingProvider, resolveProvider, resolveRoute, tenantChatExtra, timeoutMs, type LlmProvider, type LlmRoute,
+  CHAT_EXTRA_PROTECTED, chatJson, chatJsonWith, chatTools, chatToolsWith, effectivePurposeTier, embed, embeddingSource, isLlmPurpose, LlmError, MODEL_PROVIDER_CONTEXT, parseChatExtraObject, providerSource,
+  resolveEmbeddingProvider, resolveProvider, resolveRoute, tenantChatExtra, timeoutMs, type LlmProvider, type LlmPurpose, type LlmRoute,
 } from './llm';
 import { buildTableContext, type TableContext } from './pipeline/llm-context';
 import { formatServer } from './i18n';
@@ -51,8 +51,19 @@ export interface ModelProviderView {
   };
   /** 档位（ADR-0055 路由③a）：租户按用途绑的模型。model 为空表示该档没绑定、用默认那一套；端点为空表示沿用本租户默认的端点与 Key */
   tiers: Record<'fast' | 'reasoning', { model: string | null; baseUrl: string | null; apiKeySet: boolean; chatExtra: string | null }>;
+  /** 每档管哪些用途：生效的分档（含 LLM_PURPOSE_TIER_OVERRIDES）。页面是 SSR，客户端读不到 env，所以由这里算好给页面 */
+  purposeTiers: Record<'fast' | 'reasoning', LlmPurpose[]>;
   /** 向量存储（ADR-0058，#848）：当前选的库与最近一次连通检查；连接串只告诉页面有没有，明文与密文都不出这个模块 */
   vectorStore: { kind: 'platform' | 'pgvector'; urlSet: boolean; checkedAt: string | null; error: string | null };
+}
+
+/** 按生效的分档（effectivePurposeTier）把用途归到两档，顺序同 PURPOSE_TIER；不分档的用途不列 */
+function purposesByTier(): Record<'fast' | 'reasoning', LlmPurpose[]> {
+  const byTier: Record<'fast' | 'reasoning', LlmPurpose[]> = { fast: [], reasoning: [] };
+  for (const [purpose, tier] of Object.entries(effectivePurposeTier())) {
+    if (tier && isLlmPurpose(purpose)) byTier[tier].push(purpose);
+  }
+  return byTier;
 }
 
 /** 清空最近一次补算的结果（#1173）：改了 embedding 配置或向量存储后退避立即失效，下一次检索就入队补算 */
@@ -88,6 +99,7 @@ export async function getModelProvider(actor: CurrentMember): Promise<ModelProvi
       fast: tierView(row, 'fast'),
       reasoning: tierView(row, 'reasoning'),
     },
+    purposeTiers: purposesByTier(),
     vectorStore: {
       kind: row?.vectorStore ?? 'platform',
       urlSet: Boolean(row?.vectorStoreUrl),
@@ -471,8 +483,10 @@ async function pingJson(model: string, call: () => Promise<unknown>): Promise<Js
   return { ok: true, model, durationMs, slow: durationMs > timeoutMs() / 2 };
 }
 
-/** 档位（#1213）：按 PURPOSE_TIER 里属于该档的用途解析路由，没绑定时不发请求 */
-async function pingTier(tenantId: string, purpose: 'assertion_draft' | 'assistant'): Promise<TierConnectivity> {
+/** 档位（#1213）：取生效分档里第一个属于该档的用途解析路由（用途被改档后也测到对的档上）；没有用途属于该档或没绑定时不发请求 */
+async function pingTier(tenantId: string, tier: 'fast' | 'reasoning'): Promise<TierConnectivity> {
+  const [purpose] = purposesByTier()[tier];
+  if (!purpose) return { ok: 'default' };
   const route = await resolveRoute(tenantId, purpose);
   if (!route || route.fallbackReason === 'unbound') return { ok: 'default' };
   return pingJson(route.provider.model, () => chatJsonWith(tenantId, 'connectivity', route, PING_MESSAGES, JSON_OBJECT_PING));
@@ -491,7 +505,7 @@ export async function testModelProvider(actor: CurrentMember): Promise<Connectiv
   const model = provider?.model ?? '';
   // 默认那套由 chatJson 自己解析：没有任何模型服务时照旧报「未配置模型服务」，不发请求、不记日志
   const pinged = await pingJson(model, () => chatJson(tenantId, 'connectivity', PING_MESSAGES, JSON_OBJECT_PING));
-  const tiers = async () => ({ fast: await pingTier(tenantId, 'assertion_draft'), reasoning: await pingTier(tenantId, 'assistant') });
+  const tiers = async () => ({ fast: await pingTier(tenantId, 'fast'), reasoning: await pingTier(tenantId, 'reasoning') });
   if (!pinged.ok) return { default: pinged, ...(await tiers()) };
   const tools = await probeTools(tenantId);
   let probe = tools !== null ? { toolsSupported: tools, toolsProbedBaseUrl: provider?.baseUrl ?? '', toolsProbedModel: model } : null;

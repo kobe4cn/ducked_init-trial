@@ -4,7 +4,8 @@
 // 截断（finish_reason: length）时报截断原因而不是「不是 JSON」；内容被 ```json 代码块包着时先去掉外壳；minItems / minimum 等报中文说明。
 // 解析加固（#1224）：开头的 <think>…</think> 先去掉，再取第一个完整 JSON 对象；服务商没给工具调用 id 时本地生成（call_<uuid>）。
 // 端点按「租户自己的配置（platform.model_providers，Key 用租户数据密钥加密）> 平台默认（环境变量 LLM_*）」整套选取，不混用。
-// 在选出的一套上按用途分档（ADR-0055）：PURPOSE_TIER 写死每个用途属 fast / reasoning 哪档，平台档位用 LLM_<TIER>_* 环境变量换模型，
+// 在选出的一套上按用途分档（ADR-0055）：PURPOSE_TIER 是每个用途属 fast / reasoning 哪档的默认表，平台可用 LLM_PURPOSE_TIER_OVERRIDES
+// 把某个用途改到另一档（effectivePurposeTier），平台档位用 LLM_<TIER>_* 环境变量换模型，
 // 租户整套自配时读租户自己的档位列（只填模型沿用租户默认端点与 Key，带端点用档位自己的 Key），平台档位不生效；
 // 档位没绑定模型就回落默认并记 fallbackReason='unbound'。
 // chatTools 带工具调用模型（AI 助手，ADR-0042），不要求 JSON。
@@ -28,12 +29,40 @@ import { msg, type Msg } from '~/lib/i18n';
 export type LlmPurpose = 'connectivity' | 'tool_probe' | 'assistant' | 'mapping_draft' | 'metric_draft' | 'tag_draft' | 'assertion_draft'
   | 'workbench_draft' | 'workbench_interpret' | 'knowledge_proposal' | 'knowledge_import' | 'metric_parse' | 'embedding';
 
-/** 每个用途属于哪一档（ADR-0055）：写死在这里，不进库。null 的用途不分档，永远用解析出的那一套 provider */
+/** 每个用途默认属于哪一档（ADR-0055）：不进库，平台可用 LLM_PURPOSE_TIER_OVERRIDES 覆盖（见 effectivePurposeTier）。
+ *  null 的用途不分档，永远用解析出的那一套 provider，也不能被覆盖 */
 export const PURPOSE_TIER: Record<LlmPurpose, 'fast' | 'reasoning' | null> = {
   assistant: 'reasoning', mapping_draft: 'reasoning', metric_draft: 'reasoning', tag_draft: 'reasoning', workbench_draft: 'reasoning',
   assertion_draft: 'fast', workbench_interpret: 'fast', knowledge_proposal: 'fast', knowledge_import: 'fast', metric_parse: 'fast',
   connectivity: null, tool_probe: null, embedding: null,
 };
+
+/** 生效的用途分档：PURPOSE_TIER 叠上 LLM_PURPOSE_TIER_OVERRIDES（JSON 对象，如 {"metric_parse":"reasoning"}）。
+ *  每次调用都读（stubEnv 即时生效）；值域只有 fast / reasoning，不分档的用途不能覆盖——非法 JSON、未知用途、不分档用途、
+ *  未知档位都 console.warn 后忽略那一项，其余照常生效，配错不让模型调用失败。档位表是全局的，对租户自配的档位同样生效 */
+export function effectivePurposeTier(env: Record<string, string | undefined> = process.env): Record<LlmPurpose, 'fast' | 'reasoning' | null> {
+  const tiers = { ...PURPOSE_TIER };
+  const raw = env.LLM_PURPOSE_TIER_OVERRIDES;
+  if (!raw) return tiers;
+  const parsed = parseChatExtraObject(raw);
+  if (!parsed) {
+    console.warn(zh(msg('LLM_PURPOSE_TIER_OVERRIDES 不是合法的 JSON 对象，已忽略')));
+    return tiers;
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!isLlmPurpose(key) || PURPOSE_TIER[key] === null) {
+      console.warn(zh(msg('LLM_PURPOSE_TIER_OVERRIDES 里的用途 {key} 不存在或不分档，已忽略', { key })));
+    } else if (value !== 'fast' && value !== 'reasoning') {
+      console.warn(zh(msg('LLM_PURPOSE_TIER_OVERRIDES 里 {key} 的档位 {value} 只能是 fast 或 reasoning，已忽略', { key, value: JSON.stringify(value) })));
+    } else {
+      tiers[key] = value;
+    }
+  }
+  return tiers;
+}
+
+/** 字符串是不是已知的用途（外部输入与 Object.entries 的键收窄成 LlmPurpose 用） */
+export const isLlmPurpose = (key: string): key is LlmPurpose => Object.hasOwn(PURPOSE_TIER, key);
 
 /** 对话里的一条消息（OpenAI 兼容格式）：assistant 要调用工具时带 tool_calls（content 可为空串），工具结果是 role 为 tool、带 tool_call_id 的一条 */
 export interface LlmMessage {
@@ -156,7 +185,7 @@ const tierEnv = (tier: 'fast' | 'reasoning', suffix: 'MODEL' | 'BASE_URL' | 'API
 export async function resolveRoute(tenantId: string, purpose: LlmPurpose): Promise<LlmRoute | null> {
   const { row, provider } = await providerRow(tenantId);
   if (!provider) return null;
-  const tier = PURPOSE_TIER[purpose];
+  const tier = effectivePurposeTier()[purpose];
   if (!tier) return { provider, route: null, fallbackReason: null };
 
   if (provider.source === 'tenant') {
