@@ -1,7 +1,7 @@
 // test/i18n-lineage-components-render.test.ts —— 数据地图公共组件接入双语（#1018，ADR-0060）的服务端渲染（纯函数，不连库）：
 // 英文词典（en.client.json）经 I18nProvider 注入后渲染 RelationStatsCard / StatLine，两个图组件（RelationGraphView /
 // FlowGraphView）依赖 @xyflow/react、服务端渲染只出空 div，改为直接渲染导出的 nodeLabel(...)（t 与 locale 作参数传入）。
-// 界面文字不能有汉字；血缘图的标准实体名显示英文（Customer（customer））、自定义实体名（label 就是 id）原样，
+// 界面文字不能有汉字；血缘图的标准实体名显示英文（Customer (customer)）、自定义实体名（label 就是 id）原样，
 // 关系统计卡的关系文字仍是英文 id（relationText 不翻译，还是 key 与 data-relation-stat）。作为 props 传进来的数据
 // （统计失败的 error、样例键）是服务端返回的内容、不算界面文字，英文夹具里全用 ASCII。
 // 中文界面（词典 null）回退中文原文，输出与接入前一致（验收标准 2），特别是「孤儿 20%（2 / 10 行）」的逐字格式
@@ -84,7 +84,7 @@ describe('数据地图公共组件的界面文字按界面语言翻译（ADR-006
     expect(en.关系卡).toContain('data-relation-stat="custom_redeem.customer_id → customer.customer_id"');
     expect(en.关系卡无合并).not.toContain('Stats are from');
     // 关系图：标准实体名英文、自定义实体（label 就是 id）原样；身份节点的摘要与「尚未合并」
-    expect(en.图_标准实体).toContain('Customer（customer）');
+    expect(en.图_标准实体).toContain('Customer (customer)');
     expect(en.图_自定义实体).toContain('custom_redeem');
     expect(en.图_身份有摘要).toContain('Unified consumers 12,345 · records 678,901');
     expect(en.图_身份无摘要).toContain('Not merged yet');

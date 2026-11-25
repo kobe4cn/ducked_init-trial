@@ -215,7 +215,7 @@ function KeyCheckSection({ keyCheck }: { keyCheck: LoaderData['keyCheck'] }) {
         <p data-no-keycheck-clash className="flex items-center gap-2 text-sm text-emerald-600"><CheckCircle2 className="size-4" />{t('没有主键冲突')}</p>
       ) : entities.map(e => (
         <div key={e.entity} data-keycheck-entity={e.entity} className="space-y-2">
-          <h3 className="text-sm font-medium">{`${builtinName(t, e.entityLabel, CANONICAL_NAMES)}（${e.entity}）`}{e.bySource && <span className="ml-2 text-xs font-normal text-slate-400">{t('按数据源比较')}</span>}</h3>
+          <h3 className="text-sm font-medium">{t('{label}（{name}）', { label: builtinName(t, e.entityLabel, CANONICAL_NAMES), name: e.entity })}{e.bySource && <span className="ml-2 text-xs font-normal text-slate-400">{t('按数据源比较')}</span>}</h3>
           <ul className="divide-y rounded-xl border text-sm">
             {e.pairs.map(p => (
               <li key={`${p.a}:${p.b}`} data-keycheck-pair={`${e.entity}:${p.a}:${p.b}`} className="space-y-1 px-4 py-2">
@@ -302,7 +302,7 @@ export default function Mappings({ loaderData, actionData }: Route.ComponentProp
               data-mapping-id={m.id}
               className={cn('relative rounded-2xl border bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md', (failed || sourceMissing) && 'border-red-200')}
             >
-              <Link to={`/mappings/${m.id}`} className="block text-lg font-medium after:absolute after:inset-0">{`${builtinName(t, m.entityLabel, CANONICAL_NAMES)}（${m.entity}）`}</Link>
+              <Link to={`/mappings/${m.id}`} className="block text-lg font-medium after:absolute after:inset-0">{t('{label}（{name}）', { label: builtinName(t, m.entityLabel, CANONICAL_NAMES), name: m.entity })}</Link>
               <div className="mt-1 truncate font-mono text-xs text-slate-400">{`${m.sourceName} / ${m.table}`}</div>
               <div className="mt-4 flex flex-wrap gap-3 text-sm">
                 {m.published

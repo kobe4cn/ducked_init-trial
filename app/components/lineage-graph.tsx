@@ -33,7 +33,7 @@ const edgeLabel = (e: GraphEdge, near: boolean) => {
 
 /** 节点的显示：标准实体名按界面语言（英文界面显示英文，自定义实体的 label 就是 id、原样）；t 与 locale 由 RelationGraphView 传入 */
 export const nodeLabel = (n: GraphNode, drift: DriftCounts | undefined, t: T, locale: Locale): React.ReactNode => {
-  const name = n.kind === 'entity' && n.label !== n.id ? `${builtinName(t, n.label, CANONICAL_NAMES)}（${n.id}）` : n.label;
+  const name = n.kind === 'entity' && n.label !== n.id ? t('{label}（{name}）', { label: builtinName(t, n.label, CANONICAL_NAMES), name: n.id }) : n.label;
   if (!n.identity && !drift) return name;
   const { rules, summary } = n.identity ?? {};
   const changes = identityChangesLabel(summary ?? null);
