@@ -713,7 +713,7 @@
   "定位到 YAML 里这一处": "Jump to this spot in the YAML",
   "定时刷新": "Scheduled refresh",
   "实付金额": "Amount Paid",
-  "实体": "Entity",
+  "实体": "Entities",
   "实体名（可选）": "Entity name (optional)",
   "实体待补登": "Entity needs registration",
   "实体待补登：{entity} 还没有已发布的登记": "Entity needs registration: {entity} has no published registration yet",
