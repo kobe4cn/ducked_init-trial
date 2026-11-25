@@ -42,11 +42,16 @@ function format(pattern: string, locale: Locale, params?: Record<string, unknown
 const isMsg = (v: unknown): v is Msg => typeof v === 'object' && v !== null && 'key' in v && typeof (v as Msg).key === 'string';
 
 /** 按界面语言出字符串：英文界面查词典，中文界面、词典缺键或词典未下发（null）时回退中文原文，变量照常代入；
- *  参数值本身是 Msg 时按同一语言递归翻译再代入（嵌套报错整句可译，中文逐字不变） */
+ *  参数值本身是 Msg 时按同一语言递归翻译再代入（嵌套报错整句可译，中文逐字不变）；
+ *  参数值是数组时逐项翻译后用「、」词条（英文 `, `）拼成一个字符串再代入——format 遇到数组会无分隔符地连起来，必须先拼 */
 export function translate(locale: Locale, messages: Record<string, string> | null, key: string, params?: Record<string, unknown>): string {
   const en = locale === 'en' ? messages?.[key] : undefined;
   const pattern = typeof en === 'string' && en !== key ? en : key;
-  const vars = params && Object.fromEntries(Object.entries(params).map(([k, v]) => [k, isMsg(v) ? translate(locale, messages, v.key, v.params) : v]));
+  const item = (v: unknown): unknown => (isMsg(v) ? translate(locale, messages, v.key, v.params) : v);
+  const vars = params && Object.fromEntries(Object.entries(params).map(([k, v]) => [
+    k,
+    Array.isArray(v) ? v.map((x) => String(item(x))).join(translate(locale, messages, '、')) : item(v),
+  ]));
   return format(pattern, locale, vars);
 }
 

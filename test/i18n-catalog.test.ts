@@ -1,5 +1,5 @@
 // test/i18n-catalog.test.ts —— 守卫：app/ 里 t()/msg() 的字面量键必须都在英文词典里（t 查 en.client.json、msg 查 en.server.json，ADR-0060 的分工），
-// 两份词典的中英文句式变量名一致。防止改了中文文案忘了同步词典
+// 两份词典的中英文句式变量名一致、按键排序、没有重复键，英文译文里没有中文标点。防止改了中文文案忘了同步词典
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse, TYPE } from '@formatjs/icu-messageformat-parser';
@@ -97,6 +97,21 @@ function checkCatalog(catalog: Catalog, label: string): string[] {
   return problems;
 }
 
+/** 词典原文本里的重复键（JSON.parse / import 会让后者静默覆盖前者，只能逐行扫原文本）：译文相同的报键，译文不同的报两种译文 */
+function checkDuplicateKeys(text: string): string[] {
+  const { duplicates, conflicts } = sortCatalog(text);
+  return [...duplicates, ...conflicts];
+}
+
+/** 英文译文里的中文标点（多半是从中文原文复制漏改）；只看译文，键本身是中文 */
+const CHINESE_PUNCTUATION = /[、（）。：；，]/;
+/** 「中文」是语言切换里按母语名显示的语言名，译文就该是中文 */
+const PUNCTUATION_ALLOWED = new Set(['中文']);
+
+function checkPunctuation(catalog: Catalog, allow: Set<string>): string[] {
+  return Object.entries(catalog).filter(([key, value]) => !allow.has(key) && CHINESE_PUNCTUATION.test(value)).map(([key]) => key);
+}
+
 describe('守卫：翻译键与英文词典对账（ADR-0060）', () => {
   it("app/ 里 t('…') 的键都在 en.client.json，msg('…') 的键都在 en.server.json，参数都是字面量", () => {
     const violations = listSourceFiles(join(root, 'app'))
@@ -159,11 +174,23 @@ describe('守卫：翻译键与英文词典对账（ADR-0060）', () => {
   it('两份词典按键排序、没有重复键（不满足时跑 pnpm i18n:sort）', () => {
     for (const file of CATALOG_FILES) {
       const raw = readFileSync(join(root, file), 'utf8');
-      const { text, conflicts, duplicates } = sortCatalog(raw);
-      expect(conflicts, `${file} 同一个键有不同译文`).toEqual([]);
-      expect(duplicates, `${file} 有重复键`).toEqual([]);
-      expect(raw === text, `${file} 没有按键排序：跑 pnpm i18n:sort`).toBe(true);
+      expect(checkDuplicateKeys(raw), `${file} 有重复键`).toEqual([]);
+      expect(raw === sortCatalog(raw).text, `${file} 没有按键排序：跑 pnpm i18n:sort`).toBe(true);
     }
+  });
+
+  it('checkDuplicateKeys 读原文本抓重复键：译文相同、译文不同都报', () => {
+    const raw = '{\n  "甲": "A",\n  "乙": "B",\n  "甲": "A",\n  "乙": "B2"\n}\n';
+    expect(checkDuplicateKeys(raw)).toEqual(['甲', '「乙」："B" 与 "B2"']);
+  });
+
+  it('两份词典的英文译文里没有中文标点（「中文」按母语名显示，豁免）', () => {
+    const violations = [...checkPunctuation(enClient, PUNCTUATION_ALLOWED), ...checkPunctuation(enServer, PUNCTUATION_ALLOWED)];
+    expect(violations.join('\n')).toBe('');
+  });
+
+  it('checkPunctuation 只看译文不看键，豁免名单里的键不报', () => {
+    expect(checkPunctuation({ 甲: 'a，b', 中文: '中文', '、': ', ' }, PUNCTUATION_ALLOWED)).toEqual(['甲']);
   });
 
   it('sortCatalog 按码点排序，合并相同的重复键，报出译文不同的重复键', () => {

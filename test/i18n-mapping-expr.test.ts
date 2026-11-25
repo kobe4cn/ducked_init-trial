@@ -10,7 +10,7 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { errorText } from '../app/.server/i18n';
-import { I18nProvider, makeT, msgText } from '../app/lib/i18n';
+import { I18nProvider, makeT, msg, msgText } from '../app/lib/i18n';
 import enClient from '../app/i18n/en.client.json';
 
 vi.mock('react-router', async importOriginal => {
@@ -33,8 +33,9 @@ import { functionText } from '../app/lib/mapping-functions-text';
 const HAN = /[一-鿿]/;
 const en = makeT('en', enClient);
 const zh = makeT('zh-CN', null);
-/** 白名单外的全部函数名，按 FUNCTIONS 的声明顺序用「、」连接（中文 message 与英文译文里都这样） */
+/** 白名单报错里列出的全部函数名，按 FUNCTIONS 的声明顺序：中文 message 用「、」连接，英文界面用 `, `（translate 按语言拼数组参数） */
 const ALL_NAMES = Object.keys(FUNCTIONS).join('、');
+const ALL_NAMES_EN = Object.keys(FUNCTIONS).join(', ');
 
 /** 解析 src 必然抛 ExprError，返回它 */
 const mustThrow = (src: string): ExprError => {
@@ -86,12 +87,21 @@ describe('ExprError 带句式（ADR-0060）：message 固定中文，报错文�
     expect(errorText('en', mustThrow('date(1, 2, 3)'))).toBe('Function date expects 1 to 2 arguments but got 3');
     expect(errorText('en', mustThrow('date(x, 1)'))).toBe('Argument 2 of date (the format) must be a single-quoted string');
     expect(errorText('en', mustThrow("from_timezone(x, 'Mars/Base')"))).toBe('Unknown time zone: Mars/Base (use an IANA name such as Asia/Shanghai)');
-    expect(errorText('en', mustThrow('read_csv(1)'))).toBe(`Function read_csv is not on the whitelist (available: ${ALL_NAMES})`);
+    expect(errorText('en', mustThrow('read_csv(1)'))).toBe(`Function read_csv is not on the whitelist (available: ${ALL_NAMES_EN})`);
   });
 
   it('表单自定义表达式的即时报错（missing 里 t(\'表达式有误：{message}\') 套 msgText 的文字）是英文', () => {
     const e = mustThrow('foo(1)');
-    expect(en('表达式有误：{message}', { message: msgText(en, e.detail) })).toBe(`Invalid expression: Function foo is not on the whitelist (available: ${ALL_NAMES})`);
+    expect(en('表达式有误：{message}', { message: msgText(en, e.detail) })).toBe(`Invalid expression: Function foo is not on the whitelist (available: ${ALL_NAMES_EN})`);
+  });
+
+  it('数组参数按界面语言拼接：中文用「、」，英文用 `, `，数组里的 Msg 项按同一语言翻译', () => {
+    const params = { name: 'foo', names: ['upper', msg('表达式为空')] };
+    const key = '函数 {name} 不在白名单内（可用：{names}）';
+    expect(zh(key, params)).toBe('函数 foo 不在白名单内（可用：upper、表达式为空）');
+    expect(en(key, params)).toBe(`Function foo is not on the whitelist (available: upper, The expression is empty)`);
+    // 旧 Msg 里 names 是已拼好的字符串：照旧代入
+    expect(en(key, { name: 'foo', names: 'a、b' })).toBe('Function foo is not on the whitelist (available: a、b)');
   });
 });
 

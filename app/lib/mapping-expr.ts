@@ -228,7 +228,7 @@ export function parseExpression(src: string): Expr {
       if (peek() === '(') {
         const fn = name.toLowerCase();
         const def = FUNCTIONS[fn];
-        if (!def) throw new ExprError(msg('函数 {name} 不在白名单内（可用：{names}）', { name, names: Object.keys(FUNCTIONS).join('、') }), start);
+        if (!def) throw new ExprError(msg('函数 {name} 不在白名单内（可用：{names}）', { name, names: Object.keys(FUNCTIONS) }), start);
         i++;
         const args: Expr[] = [];
         if (peek() !== ')') {
