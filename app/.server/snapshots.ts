@@ -18,6 +18,7 @@ import { CHANNELS } from '../lib/canonical-model';
 import type { RfmParams } from './pipeline/templates/rfm';
 import type { CohortParams } from './pipeline/templates/cohort';
 import { isDslKind, type DslKind } from './pipeline/dsl';
+import { msg, MsgError, type Msg } from '../lib/i18n';
 
 export type SnapshotTemplate = keyof typeof TEMPLATES;
 export type Snapshot = typeof snapshots.$inferSelect;
@@ -43,8 +44,8 @@ export const CONSUMER_PAGE_SIZE = 50;
 const READ_LIMITS = { memoryLimitMb: 256, threads: 1 };
 
 /** 可以展示给成员的业务错误 */
-export class SnapshotError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message); }
+export class SnapshotError extends MsgError {
+  constructor(detail: Msg, readonly status: 400 | 404 = 400) { super(detail); }
 }
 
 /**
@@ -183,15 +184,15 @@ export async function getSnapshot(tenantId: string, id: string): Promise<Snapsho
  * 前缀都经过校验（登记过的模板只含小写字母与数字、kind 在 DSL 注册表里）才拼进正则
  */
 async function openSnapshotTable(snapshot: Snapshot) {
-  if (snapshot.expiredAt) throw new SnapshotError('快照已过期', 404);
+  if (snapshot.expiredAt) throw new SnapshotError(msg('快照已过期'), 404);
   const dsl = dslKindOf(snapshot.template);
   // template 带「:」却不是 DSL 种类的（历史脏数据）在这里挡下，不把没校验过的字符串拼进正则
   const prefix = dsl ?? (snapshot.template.includes(':') ? null : snapshot.template);
-  if (!prefix) throw new SnapshotError('不是模板快照', 404);
+  if (!prefix) throw new SnapshotError(msg('不是模板快照'), 404);
   const match = new RegExp(`^gold\\.(${prefix}__[0-9a-f-]{36})$`).exec(snapshot.table);
-  if (!match) throw new SnapshotError('快照表名不合法', 404);
+  if (!match) throw new SnapshotError(msg('快照表名不合法'), 404);
   const lake = await lakeRow(snapshot.tenantId);
-  if (!lake || !lakeReady(lake)) throw new SnapshotError('本租户的数据湖还没有初始化');
+  if (!lake || !lakeReady(lake)) throw new SnapshotError(msg('本租户的数据湖还没有初始化'));
   const session = await openTenantLake(lakeSpecOf(lake), READ_LIMITS, undefined, { readOnly: true });
   return { session, table: `gold."${match[1]}"` };
 }
@@ -204,7 +205,7 @@ export interface RfmConsumer { consumer_id: string; segment: string; r: number; 
  * 以及按 consumer_id 排序的第 page 页消费者明细
  */
 export async function readRfmSnapshot(snapshot: Snapshot, { page, pageSize = CONSUMER_PAGE_SIZE }: { page: number; pageSize?: number }) {
-  if (snapshot.template !== 'rfm') throw new SnapshotError('不是 RFM 快照', 404);
+  if (snapshot.template !== 'rfm') throw new SnapshotError(msg('不是 RFM 快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   const read = async <T>(sql: string) => (await session.con.runAndReadAll(sql)).getRowObjectsJson() as T[];
   try {
@@ -236,7 +237,7 @@ export async function readChurnSnapshot(
   snapshot: Snapshot,
   { page, filter, pageSize = CONSUMER_PAGE_SIZE }: { page: number; filter: 'at-risk' | 'all'; pageSize?: number },
 ) {
-  if (snapshot.template !== 'churn') throw new SnapshotError('不是流失预警快照', 404);
+  if (snapshot.template !== 'churn') throw new SnapshotError(msg('不是流失预警快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   const read = async <T>(sql: string) => (await session.con.runAndReadAll(sql)).getRowObjectsJson() as T[];
   try {
@@ -269,7 +270,7 @@ export async function readChurnSnapshot(
  * 以及按 consumer_id 排序的第 page 页明细（列取快照表的全部列，同通用明细）
  */
 export async function readRepurchaseSnapshot(snapshot: Snapshot, { page, pageSize = CONSUMER_PAGE_SIZE }: { page: number; pageSize?: number }) {
-  if (snapshot.template !== 'repurchase') throw new SnapshotError('不是复购快照', 404);
+  if (snapshot.template !== 'repurchase') throw new SnapshotError(msg('不是复购快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   try {
     const [summary] = (await session.con.runAndReadAll(
@@ -297,7 +298,7 @@ export interface ClvDecile { decile: number; consumers: number; clv: string }
  * 按 clv 从高到低（同值按 consumer_id）ntile(10) 分档的每档人数与合计（只列有人的档），以及按 consumer_id 排序的第 page 页明细
  */
 export async function readClvSnapshot(snapshot: Snapshot, { page, pageSize = CONSUMER_PAGE_SIZE }: { page: number; pageSize?: number }) {
-  if (snapshot.template !== 'clv') throw new SnapshotError('不是 CLV 快照', 404);
+  if (snapshot.template !== 'clv') throw new SnapshotError(msg('不是 CLV 快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   const read = async <T>(sql: string) => (await session.con.runAndReadAll(sql)).getRowObjectsJson() as T[];
   try {
@@ -333,7 +334,7 @@ export interface CohortRow { cohortStart: string; counts: number[] }
  * active_periods 的首单周期是 0，所以 counts[0] 就是这个群的人数（留存率的分母）
  */
 export async function readCohortSnapshot(snapshot: Snapshot, { page, pageSize = CONSUMER_PAGE_SIZE }: { page: number; pageSize?: number }) {
-  if (snapshot.template !== 'cohort') throw new SnapshotError('不是同期群快照', 404);
+  if (snapshot.template !== 'cohort') throw new SnapshotError(msg('不是同期群快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   const read = async <T>(sql: string) => (await session.con.runAndReadAll(sql)).getRowObjectsJson() as T[];
   try {
@@ -367,7 +368,7 @@ export interface User360ConsentSummary { channel: string; consumers: number }
  * 没过白名单记 invalid，过了但没有这一行记 missing。汇总与明细两个标签都读（卡片要用），不按标签省查询
  */
 export async function readUser360Snapshot(snapshot: Snapshot, { page, consumerId, pageSize = CONSUMER_PAGE_SIZE }: { page: number; consumerId: string | null; pageSize?: number }) {
-  if (snapshot.template !== 'user360') throw new SnapshotError('不是用户 360 快照', 404);
+  if (snapshot.template !== 'user360') throw new SnapshotError(msg('不是用户 360 快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   const read = async <T>(sql: string) => (await session.con.runAndReadAll(sql)).getRowObjectsJson() as T[];
   try {
@@ -410,7 +411,7 @@ export interface TagValueSummary { value: string | null; consumers: number }
  */
 export async function readTemplateSnapshot(snapshot: Snapshot, { page, pageSize = CONSUMER_PAGE_SIZE }: { page: number; pageSize?: number }) {
   const dsl = dslKindOf(snapshot.template);
-  if (!Object.hasOwn(TEMPLATES, snapshot.template) && !dsl) throw new SnapshotError('不是模板快照', 404);
+  if (!Object.hasOwn(TEMPLATES, snapshot.template) && !dsl) throw new SnapshotError(msg('不是模板快照'), 404);
   const { session, table } = await openSnapshotTable(snapshot);
   try {
     const result = await session.con.runAndReadAll(

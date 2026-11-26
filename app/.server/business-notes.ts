@@ -16,11 +16,13 @@ import { publishedPlans } from './mappings';
 import { UUID } from './tenants';
 import { noteKey } from '../lib/business-note-key';
 import { entityOf } from '../lib/canonical-model';
+import { msg, MsgError, type Msg } from '../lib/i18n';
 
 export const NOTE_MAX_LENGTH = 2000;
 
 /** 可以展示给成员的业务错误 */
-export class BusinessNoteError extends Error {
+export class BusinessNoteError extends MsgError {
+  constructor(detail: Msg) { super(detail); }
   readonly status = 400;
 }
 
@@ -36,10 +38,10 @@ const savedAt = () => sql`clock_timestamp()`;
 
 /** 去掉首尾空白，空串为清空 */
 function normalizeNote(note: unknown): string {
-  if (typeof note !== 'string') throw new BusinessNoteError('缺少说明');
+  if (typeof note !== 'string') throw new BusinessNoteError(msg('缺少说明'));
   const trimmed = note.trim();
-  if (note !== '' && trimmed === '') throw new BusinessNoteError('说明不能只有空白；要清空说明请提交空内容');
-  if ([...trimmed].length > NOTE_MAX_LENGTH) throw new BusinessNoteError(`说明最多 ${NOTE_MAX_LENGTH} 字`);
+  if (note !== '' && trimmed === '') throw new BusinessNoteError(msg('说明不能只有空白；要清空说明请提交空内容'));
+  if ([...trimmed].length > NOTE_MAX_LENGTH) throw new BusinessNoteError(msg('说明最多 {max} 字', { max: NOTE_MAX_LENGTH }));
   return trimmed;
 }
 
@@ -53,12 +55,14 @@ export async function saveBusinessNoteTx(tx: Tx, actor: CurrentMember, input: Bu
   if ('targetId' in input) {
     assertCan(actor, 'definitions:draft');
     const { targetId } = input;
-    if (typeof targetId !== 'string' || !/^(entity|metric|tag):./.test(targetId)) throw new BusinessNoteError('业务说明的目标只能是实体、指标或标签');
+    if (typeof targetId !== 'string' || !/^(entity|metric|tag):./.test(targetId)) throw new BusinessNoteError(msg('业务说明的目标只能是实体、指标或标签'));
     const trimmed = normalizeNote(input.note);
     try {
       await assertTarget(tx, tenantId, targetId);
     } catch (e) {
-      throw e instanceof KnowledgeError ? new BusinessNoteError(e.message) : e;
+      if (!(e instanceof KnowledgeError)) throw e;
+      // KnowledgeError 若已是 MsgError 就透传句式，否则原样包一层（词典无此键，两种界面都原样出）
+      throw new BusinessNoteError(e instanceof MsgError ? e.detail : { key: '{text}', params: { text: e.message } });
     }
     const basedOn = await basisOf(tx, tenantId, targetId);
     const [row] = await tx.insert(businessNotes)
@@ -72,8 +76,8 @@ export async function saveBusinessNoteTx(tx: Tx, actor: CurrentMember, input: Bu
   assertCan(actor, mappingId ? 'sources:write' : 'definitions:draft');
   const trimmed = normalizeNote(input.note);
   const fields = entityOf(entity)?.fields ?? (await publishedCustomEntities(tx, tenantId)).get(entity)?.fields;
-  if (!fields) throw new BusinessNoteError(`没有实体 ${entity}`);
-  if (!fields.some(f => f.name === field)) throw new BusinessNoteError(`实体 ${entity} 没有字段 ${field}`);
+  if (!fields) throw new BusinessNoteError(msg('没有实体 {entity}', { entity }));
+  if (!fields.some(f => f.name === field)) throw new BusinessNoteError(msg('实体 {entity} 没有字段 {field}', { entity, field }));
   if (mappingId) {
     // 映射字段：本租户已发布（未停用）的映射最新发布版里写了这个字段；锁住映射行，与发布、停用互斥
     const [own] = UUID.test(mappingId)
@@ -81,7 +85,7 @@ export async function saveBusinessNoteTx(tx: Tx, actor: CurrentMember, input: Bu
       : [];
     const plans = own ? await publishedPlans(tx, tenantId, [mappingId]) : [];
     const mapped = plans.some(p => p.mapping === mappingId && p.entity === entity && p.columns.some(c => c.name === field));
-    if (!mapped) throw new BusinessNoteError(`映射 ${mappingId} 没有写入 ${entity}.${field}`);
+    if (!mapped) throw new BusinessNoteError(msg('映射 {mappingId} 没有写入 {entity}.{field}', { mappingId, entity, field }));
   }
   const basedOn = await basisOf(tx, tenantId, `field:${entity}.${field}`, mappingId);
   const [row] = await tx.insert(businessNotes)
