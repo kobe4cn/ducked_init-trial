@@ -3,16 +3,17 @@
 import { Check, Minus, PencilLine } from 'lucide-react';
 import { Link } from 'react-router';
 import type { Route } from './+types/home';
-import { can, capabilitiesOf, type Permission } from '~/.server/access';
+import { can, capabilitiesOf } from '~/.server/access';
 import { requireMember } from '~/.server/auth';
 import { navFor } from '~/.server/nav';
 import { listPendingPublish, type PendingItem } from '~/.server/pending-publish';
 import { listSources } from '~/.server/sources';
 import { countTasksByStatus } from '~/.server/tasks';
-import { builtinName, ENUM_LABELS } from '~/lib/builtin-names';
+import { builtinName } from '~/lib/builtin-names';
+import { capabilityLabel, deniedText, roleLabelOf } from '~/lib/capability-text';
 import { formatDateTime } from '~/lib/format';
-import { makeT, useLocale, useT, type T } from '~/lib/i18n';
-import { ROLE_LABELS, ROLES, type Role } from '~/lib/roles';
+import { makeT, useLocale, useT } from '~/lib/i18n';
+import { ROLES } from '~/lib/roles';
 import { AppShell } from '~/components/app-shell';
 import { PageHeader } from '~/components/page-header';
 import { SectionHeader } from '~/components/section-header';
@@ -51,29 +52,6 @@ export async function loader({ request }: Route.LoaderArgs) {
     pending,
   };
 }
-
-/** 能力名：中文与 access.ts 的 PERMISSIONS 逐字一致，这里写成字面量 t('…') 才能与词典对账（英文归 #1064 的 access.ts 不动） */
-const capabilityLabel = (t: T, permission: Permission): string => ({
-  'sources:read': t('查看数据源与映射'),
-  'sources:write': t('登记与修改数据源、映射'),
-  'definitions:read': t('查看指标、标签与模板定义'),
-  'definitions:draft': t('起草指标、标签与模板定义'),
-  'definitions:write': t('修改与删除指标、标签定义'),
-  publish: t('发布映射与定义'),
-  sandbox: t('使用个人沙箱'),
-  'results:read': t('查看结果层'),
-  'members:manage': t('邀请成员、修改角色与移除成员'),
-  'api_keys:manage': t('管理外部系统 API Key'),
-  'model_provider:manage': t('配置模型服务'),
-  'audit:read': t('查看审计日志'),
-  'pii:reveal': t('申请解密敏感信息'),
-})[permission];
-
-/** 角色的展示名（builtin 名单里的角色名按语言翻，名单外的原样） */
-const roleLabelOf = (t: T, role: Role): string => builtinName(t, ROLE_LABELS[role], ENUM_LABELS);
-
-/** 嵌进句子里时的能力名：英文标签首字母小写；中文以汉字开头，toLowerCase 不改变输出 */
-const inSentence = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1);
 
 /** 「待你发布」的一行：amber 图标加「草稿」标出状态（docs/agents/ui.md 的状态色），名称链到能发布它的页面 */
 function PendingRow({ item }: { item: PendingItem }) {
@@ -141,10 +119,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                 <div className={c.allowed ? undefined : 'text-slate-500'}>{capabilityLabel(t, c.permission)}</div>
                 {c.roles && (
                   <div className="text-xs text-slate-500">
-                    {t('仅{roles}可以{action}', {
-                      roles: c.roles.map(r => roleLabelOf(t, r)).join(t('、')),
-                      action: inSentence(capabilityLabel(t, c.permission)),
-                    })}
+                    {deniedText(t, c.roles, c.permission)}
                   </div>
                 )}
               </div>
