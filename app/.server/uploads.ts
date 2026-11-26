@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
+import { msg } from '../lib/i18n';
 import { lakeRow } from './lake';
 import { deleteLakeFiles, isS3 } from './lake-storage';
 import { platformS3 } from './s3-accounts';
@@ -15,7 +16,7 @@ import { columnType, SourceError } from './source-config';
 
 /** 上传的表名：会拼进文件路径与原始层表名，先校验再用，防路径穿越 */
 export const UPLOAD_TABLE = /^[a-z][a-z0-9_]{0,62}$/;
-export const UPLOAD_TABLE_RULE = '表名只能包含小写字母、数字与下划线，以字母开头，最长 63 个字符';
+export const UPLOAD_TABLE_RULE = msg('表名只能包含小写字母、数字与下划线，以字母开头，最长 63 个字符');
 
 /** 上传目录 ID：登记前由服务端 randomUUID() 生成，存在 config.dir */
 export const UPLOAD_DIR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -26,7 +27,7 @@ export const uploadDirOf = (dataPath: string, dir: string) => `${dataPath}_uploa
 /** 本租户当前数据湖前缀下的上传目录；未开通数据湖时抛 400 */
 export async function uploadDirUri(tenantId: string, dir: string) {
   const lake = await lakeRow(tenantId);
-  if (!lake) throw new SourceError('本租户还没有开通数据湖，不能上传文件');
+  if (!lake) throw new SourceError(msg('本租户还没有开通数据湖，不能上传文件'));
   return uploadDirOf(lake.dataPath, dir);
 }
 
@@ -46,12 +47,12 @@ export function decodeUpload(bytes: Uint8Array, encoding?: 'utf-8' | 'gbk'): { t
     const text = tryDecode(enc);
     if (text !== null) return { text, encoding: enc };
   }
-  throw new SourceError('文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传');
+  throw new SourceError(msg('文件不是 UTF-8 或 GBK 编码，请另存为 UTF-8 后再上传'));
 }
 
 /** 把一张表的 CSV 写进上传目录，已存在时覆盖 */
 export async function storeUpload(tenantId: string, dir: string, table: string, text: string) {
-  if (!UPLOAD_DIR.test(dir) || !UPLOAD_TABLE.test(table)) throw new SourceError('上传目录或表名不合法');
+  if (!UPLOAD_DIR.test(dir) || !UPLOAD_TABLE.test(table)) throw new SourceError(msg('上传目录或表名不合法'));
   const uri = `${await uploadDirUri(tenantId, dir)}${table}.csv`;
   if (isS3(uri)) {
     await putObject(platformS3(), uri, text);
@@ -127,7 +128,7 @@ export async function previewUpload(bytes: Uint8Array, table: string, opts?: Upl
     return { encoding, delim: opts?.delim ?? sniffed.Delimiter, header: opts?.header ?? sniffed.HasHeader, skip: opts?.skip ?? sniffed.SkipRows, columns, rows: previewRows };
   } catch (e) {
     // DuckDB 的报错带临时文件的绝对路径，不能暴露出去
-    throw new SourceError(`预览读不了这份文件：${(e as Error).message.split(file).join(`<${table}.csv>`).split(dir).join('<临时目录>')}`, 400);
+    throw new SourceError(msg('预览读不了这份文件：{reason}', { reason: (e as Error).message.split(file).join(`<${table}.csv>`).split(dir).join('<临时目录>') }), 400);
   } finally {
     con.closeSync();
     instance.closeSync();

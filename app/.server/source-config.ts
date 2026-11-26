@@ -3,6 +3,7 @@
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { msg, MsgError, type Msg } from '../lib/i18n';
 import { getDb } from './db/client';
 import { SOURCE_KINDS, sources, type SourceKind } from './db/schema';
 import { lakeRow, lakeSpecOf } from './lake';
@@ -11,8 +12,11 @@ import { decryptForTenant } from './secrets';
 import { UPLOAD_DIR, UPLOAD_TABLE, UPLOAD_TABLE_RULE, uploadDirOf } from './uploads';
 
 /** 可以展示给成员的业务错误（输入不合法、连接失败、账号可写、数据源不存在等），带对应的 HTTP 状态码 */
-export class SourceError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message); }
+export class SourceError extends MsgError {
+  /** 传字符串（旧调用方）时包成 {text}：原文可能带 `{`，不能直接当 ICU 句式解析 */
+  constructor(detail: Msg | string, readonly status: 400 | 404 = 400) {
+    super(typeof detail === 'string' ? msg('{text}', { text: detail }) : detail);
+  }
 }
 
 /** 成员提交的表单字段（与界面表单同名）；凭据字段为 password、keyId、secret */
@@ -20,16 +24,16 @@ export type SourceInput = Record<string, string | undefined>;
 
 export const isSourceKind = (v: string): v is SourceKind => (SOURCE_KINDS as readonly string[]).includes(v);
 
-const text = (input: SourceInput, key: string, label: string, fallback?: string) => {
+const text = (input: SourceInput, key: string, missing: Msg, fallback?: string) => {
   const v = (input[key] ?? '').trim() || fallback;
-  if (!v) throw new SourceError(`请填写${label}`);
+  if (!v) throw new SourceError(missing);
   return v;
 };
 
 function port(input: SourceInput, fallback: number) {
   const raw = (input.port ?? '').trim();
   const v = raw ? Number(raw) : fallback;
-  if (!Number.isInteger(v) || v < 1 || v > 65535) throw new SourceError('端口必须是 1 到 65535 之间的整数');
+  if (!Number.isInteger(v) || v < 1 || v > 65535) throw new SourceError(msg('端口必须是 1 到 65535 之间的整数'));
   return String(v);
 }
 
@@ -37,17 +41,18 @@ const isS3Path = (p: string) => p.startsWith('s3://');
 
 const isOn = (v: string | undefined) => v === 'true' || v === 'on';
 
+const MONGO_NAME_FORBIDDEN = '/ \\ . " $ * < > : | ? = &';
 /** MongoDB 的主机与库名会拼进连接串：只接受主机名字符与合法的库名，防止借此注入连接选项（如让驱动读取本机文件的 tlsCAFile） */
-function mongoName(input: SourceInput, key: string, label: string, fallback?: string) {
-  const v = text(input, key, label, fallback);
-  if (!/^[^\s/\\."$*<>:|?=&]+$/.test(v)) throw new SourceError(`${label}不合法：不能包含空格与 / \\ . " $ * < > : | ? = &`);
+function mongoName(input: SourceInput, key: string, missing: Msg, invalid: Msg, fallback?: string) {
+  const v = text(input, key, missing, fallback);
+  if (!/^[^\s/\\."$*<>:|?=&]+$/.test(v)) throw new SourceError(invalid);
   return v;
 }
 
 function s3Config(input: SourceInput) {
   return {
-    endpoint: text(input, 'endpoint', '对象存储地址', 's3.amazonaws.com').replace(/^https?:\/\//, '').replace(/\/+$/, ''),
-    region: text(input, 'region', '区域', 'us-east-1'),
+    endpoint: text(input, 'endpoint', msg('请填写对象存储地址'), 's3.amazonaws.com').replace(/^https?:\/\//, '').replace(/\/+$/, ''),
+    region: text(input, 'region', msg('请填写区域'), 'us-east-1'),
     urlStyle: input.urlStyle === 'vhost' ? 'vhost' : 'path',
     useSsl: isOn(input.useSsl) ? 'true' : 'false',
   };
@@ -56,16 +61,16 @@ function s3Config(input: SourceInput) {
 /** 本机上租户源文件目录：PLATFORM_SOURCE_FILES_DIR/<租户 ID>/ */
 function tenantFilesDir(tenantId: string) {
   const root = process.env.PLATFORM_SOURCE_FILES_DIR;
-  if (!root) throw new SourceError('平台没有配置本机源文件目录，只能登记对象存储上的 DuckDB 文件（s3://…）');
+  if (!root) throw new SourceError(msg('平台没有配置本机源文件目录，只能登记对象存储上的 DuckDB 文件（s3://…）'));
   return join(root, tenantId);
 }
 
 /** 本机上的 DuckDB 文件只能放在租户自己的源文件目录里：返回真实路径，以及相对该目录的路径（保存在 config 里） */
 async function localFile(tenantId: string, path: string) {
   const dir = tenantFilesDir(tenantId);
-  const outside = () => new SourceError(`DuckDB 文件必须位于本租户的源文件目录中（${dir}）`);
+  const outside = () => new SourceError(msg('DuckDB 文件必须位于本租户的源文件目录中（{dir}）', { dir }));
   const full = await realpath(isAbsolute(path) ? path : join(dir, path)).catch(() => {
-    throw new SourceError(`找不到 DuckDB 文件：${path}`);
+    throw new SourceError(msg('找不到 DuckDB 文件：{path}', { path }));
   });
   const base = await realpath(dir).catch(() => { throw outside(); });
   if (!full.startsWith(base + sep)) throw outside();
@@ -97,44 +102,44 @@ export function parseUploadOptions(json: string | undefined, table: string): Rec
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new SourceError('读取选项不是合法的 JSON');
+    throw new SourceError(msg('读取选项不是合法的 JSON'));
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new SourceError('读取选项必须是 { "表名": { … } } 形式的对象');
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new SourceError(msg('读取选项必须是 {shape} 形式的对象', { shape: '{ "表名": { … } }' }));
   const keys = Object.keys(parsed);
-  if (keys.length !== 1 || keys[0] !== table) throw new SourceError(`读取选项的键只能是本次登记的表名 ${table}`);
+  if (keys.length !== 1 || keys[0] !== table) throw new SourceError(msg('读取选项的键只能是本次登记的表名 {table}', { table }));
   const value = (parsed as Record<string, unknown>)[table];
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new SourceError(`表 ${table} 的读取选项必须是对象`);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new SourceError(msg('表 {table} 的读取选项必须是对象', { table }));
   const opts: UploadReadOptions = {};
   for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
     if (key === 'encoding') {
-      if (v !== 'utf-8' && v !== 'gbk') throw new SourceError('编码只能是 utf-8 或 gbk');
+      if (v !== 'utf-8' && v !== 'gbk') throw new SourceError(msg('编码只能是 utf-8 或 gbk'));
       opts.encoding = v;
     } else if (key === 'delim') {
-      if (typeof v !== 'string' || v.length !== 1 || /[\r\n"]/.test(v)) throw new SourceError('分隔符必须是单个字符，且不能是换行、回车或双引号');
+      if (typeof v !== 'string' || v.length !== 1 || /[\r\n"]/.test(v)) throw new SourceError(msg('分隔符必须是单个字符，且不能是换行、回车或双引号'));
       opts.delim = v;
     } else if (key === 'header') {
-      if (typeof v !== 'boolean') throw new SourceError('header 只能是 true 或 false');
+      if (typeof v !== 'boolean') throw new SourceError(msg('header 只能是 true 或 false'));
       opts.header = v;
     } else if (key === 'skip') {
-      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 1000) throw new SourceError('skip 必须是 0 到 1000 之间的整数');
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 1000) throw new SourceError(msg('skip 必须是 0 到 1000 之间的整数'));
       opts.skip = v;
     } else if (key === 'columns') {
-      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new SourceError('columns 必须是 { 列名: 类型 } 形式的对象');
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new SourceError(msg('columns 必须是 {shape} 形式的对象', { shape: '{ 列名: 类型 }' }));
       const columns: Record<string, string> = {};
       const seen = new Set<string>();
       for (const [name, type] of Object.entries(v as Record<string, unknown>)) {
         const normalized = name.trim();
-        if (!normalized) throw new SourceError('columns 的列名不能为空');
-        if (seen.has(normalized)) throw new SourceError(`columns 的列名重复：${normalized}`);
+        if (!normalized) throw new SourceError(msg('columns 的列名不能为空'));
+        if (seen.has(normalized)) throw new SourceError(msg('columns 的列名重复：{name}', { name: normalized }));
         seen.add(normalized);
         const t = columnType(type);
-        if (!t) throw new SourceError(`列类型只能是 VARCHAR、BIGINT、DOUBLE、BOOLEAN、DATE、TIMESTAMP 或 DECIMAL(p,s)：${name}`);
+        if (!t) throw new SourceError(msg('列类型只能是 VARCHAR、BIGINT、DOUBLE、BOOLEAN、DATE、TIMESTAMP 或 DECIMAL(p,s)：{name}', { name }));
         columns[name] = t;
       }
-      if (!Object.keys(columns).length) throw new SourceError('columns 不能为空');
+      if (!Object.keys(columns).length) throw new SourceError(msg('columns 不能为空'));
       opts.columns = columns;
     } else {
-      throw new SourceError(`不支持的读取选项：${key}`);
+      throw new SourceError(msg('不支持的读取选项：{key}', { key }));
     }
   }
   return { [table]: opts };
@@ -151,43 +156,43 @@ export async function parseSourceInput(tenantId: string, kind: SourceKind, input
     case 'postgres':
     case 'mysql':
       config = {
-        host: text(input, 'host', '主机'),
+        host: text(input, 'host', msg('请填写主机')),
         port: port(input, kind === 'postgres' ? 5432 : 3306),
-        database: text(input, 'database', '数据库名'),
-        ...(kind === 'postgres' && { schema: text(input, 'schema', 'schema', 'public') }),
-        user: text(input, 'user', '用户名'),
+        database: text(input, 'database', msg('请填写数据库名')),
+        ...(kind === 'postgres' && { schema: text(input, 'schema', msg('请填写schema'), 'public') }),
+        user: text(input, 'user', msg('请填写用户名')),
       };
       secretKeys = ['password'];
       break;
     case 'mongodb': {
-      const host = text(input, 'host', '主机');
-      if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new SourceError('主机只能包含字母、数字、点与连字符');
-      const database = mongoName(input, 'database', '数据库名');
+      const host = text(input, 'host', msg('请填写主机'));
+      if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new SourceError(msg('主机只能包含字母、数字、点与连字符'));
+      const database = mongoName(input, 'database', msg('请填写数据库名'), msg('数据库名不合法：不能包含空格与 {chars}', { chars: MONGO_NAME_FORBIDDEN }));
       config = {
         host,
         port: port(input, 27017),
         srv: isOn(input.srv) ? 'true' : 'false',
         tls: isOn(input.tls) ? 'true' : 'false',
         database,
-        authSource: mongoName(input, 'authSource', '认证库', 'admin'),
-        user: text(input, 'user', '用户名'),
+        authSource: mongoName(input, 'authSource', msg('请填写认证库'), msg('认证库不合法：不能包含空格与 {chars}', { chars: MONGO_NAME_FORBIDDEN }), 'admin'),
+        user: text(input, 'user', msg('请填写用户名')),
       };
       secretKeys = ['password'];
       break;
     }
     case 's3': {
-      const path = text(input, 'path', '文件前缀').replace(/\/*$/, '/');
-      if (!/^s3:\/\/[^/]+\//.test(path)) throw new SourceError('文件前缀必须形如 s3://存储桶/前缀/');
-      const format = text(input, 'format', '文件格式', 'parquet');
-      if (!(FILE_FORMATS as readonly string[]).includes(format)) throw new SourceError('文件格式只能是 Parquet、CSV 或 JSON');
+      const path = text(input, 'path', msg('请填写文件前缀')).replace(/\/*$/, '/');
+      if (!/^s3:\/\/[^/]+\//.test(path)) throw new SourceError(msg('文件前缀必须形如 s3://存储桶/前缀/'));
+      const format = text(input, 'format', msg('请填写文件格式'), 'parquet');
+      if (!(FILE_FORMATS as readonly string[]).includes(format)) throw new SourceError(msg('文件格式只能是 Parquet、CSV 或 JSON'));
       config = { path, format, ...s3Config(input) };
       secretKeys = ['keyId', 'secret'];
       break;
     }
     case 'duckdb': {
-      const raw = text(input, 'path', 'DuckDB 文件路径');
+      const raw = text(input, 'path', msg('请填写DuckDB 文件路径'));
       if (isS3Path(raw)) {
-        if (!/^s3:\/\/[^/]+\/.+[^/]$/.test(raw)) throw new SourceError('DuckDB 文件路径必须形如 s3://存储桶/路径/文件.duckdb');
+        if (!/^s3:\/\/[^/]+\/.+[^/]$/.test(raw)) throw new SourceError(msg('DuckDB 文件路径必须形如 s3://存储桶/路径/文件.duckdb'));
         config = { path: raw, ...s3Config(input) };
         secretKeys = ['keyId', 'secret'];
       } else {
@@ -198,9 +203,9 @@ export async function parseSourceInput(tenantId: string, kind: SourceKind, input
     }
     case 'upload': {
       // 修改时上传目录与表名不变：文件已经存在那里（ADR-0037）；读取选项同样沿用原 config.options，修改时不接受改
-      const dir = previous?.config.dir ?? text(input, 'dir', '上传目录');
-      const table = previous?.config.table ?? text(input, 'table', '表名');
-      if (!UPLOAD_DIR.test(dir)) throw new SourceError('上传目录不合法');
+      const dir = previous?.config.dir ?? text(input, 'dir', msg('请填写上传目录'));
+      const table = previous?.config.table ?? text(input, 'table', msg('请填写表名'));
+      if (!UPLOAD_DIR.test(dir)) throw new SourceError(msg('上传目录不合法'));
       if (!UPLOAD_TABLE.test(table)) throw new SourceError(UPLOAD_TABLE_RULE);
       const parsed = previous ? undefined : parseUploadOptions(input.options, table);
       // config 只能存字符串：登记时把解析后的选项存成 JSON 字符串，修改时沿用原字符串
@@ -216,7 +221,7 @@ export async function parseSourceInput(tenantId: string, kind: SourceKind, input
     const v = input[key] ?? '';
     if (v) credentials[key] = v;
     else if (sameTarget && previous.credentials[key]) credentials[key] = previous.credentials[key];
-    else throw new SourceError(key === 'password' ? '请填写密码' : '请填写对象存储的 Access Key 与 Secret Key');
+    else throw new SourceError(key === 'password' ? msg('请填写密码') : msg('请填写对象存储的 Access Key 与 Secret Key'));
   }
   return { config, credentials };
 }
@@ -260,7 +265,7 @@ export async function resolveSourceSpec(tenantId: string, kind: SourceKind, conf
 /** 上传目录按当前数据湖前缀拼出；数据湖在对象存储时带上租户数据湖的凭据（平台账号不能进 SourceSpec）；options 是存成 JSON 字符串的读取选项 */
 async function uploadSpec(tenantId: string, dir: string, options?: string): Promise<SourceSpec> {
   const lake = await lakeRow(tenantId);
-  if (!lake) throw new SourceError('本租户还没有开通数据湖，读不到上传的文件');
+  if (!lake) throw new SourceError(msg('本租户还没有开通数据湖，读不到上传的文件'));
   const path = uploadDirOf(lake.dataPath, dir);
   const s3 = (() => {
     try {
@@ -281,9 +286,9 @@ export const credentialsContext = (sourceId: string) => `source:${sourceId}`;
 
 /** 本租户的一条数据源；不存在、已删除（ADR-0044）或属于其他租户时抛出 404 */
 export async function requireSource(tenantId: string, sourceId: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(sourceId)) throw new SourceError('数据源不存在', 404);
+  if (!/^[0-9a-f-]{36}$/i.test(sourceId)) throw new SourceError(msg('数据源不存在'), 404);
   const [row] = await getDb().select().from(sources).where(and(eq(sources.id, sourceId), eq(sources.tenantId, tenantId), isNull(sources.deletedAt)));
-  if (!row) throw new SourceError('数据源不存在', 404);
+  if (!row) throw new SourceError(msg('数据源不存在'), 404);
   return row;
 }
 

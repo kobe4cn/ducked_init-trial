@@ -351,7 +351,7 @@ describe('文件上传数据源', () => {
     expect((await readdir(tmpdir())).filter(n => n.startsWith('crm-preview-'))).toEqual([]);
 
     // 表名拼进临时文件路径，先校验再用（防路径穿越）
-    await expect(previewUpload(GBK_SIGNUPS_CSV, '../escape')).rejects.toThrow(UPLOAD_TABLE_RULE);
+    await expect(previewUpload(GBK_SIGNUPS_CSV, '../escape')).rejects.toThrow(UPLOAD_TABLE_RULE.key);
   });
 
   it('预览按改过的分隔符、表头行与列类型读；按预览确认的选项登记后，原始层的列类型与预览一致', async () => {
