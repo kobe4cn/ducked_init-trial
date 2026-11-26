@@ -32,7 +32,7 @@ export default defineProject({
   mainCheckEvery: 2,
   // 同时实现几张票：受测试依赖的服务（连接数）与机器负载限制
   // How many tickets to implement at once: limited by the services the tests use (connections) and machine load
-  maxParallel: 1,
+  maxParallel: 3,
 
   install: {
     // 沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）

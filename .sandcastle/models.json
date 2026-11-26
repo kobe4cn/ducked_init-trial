@@ -1,6 +1,9 @@
 {
   "profiles": {
-    "opus": { "harness": "claude-code", "model": "claude-opus-5-5" },
+    "opus": {
+      "harness": "claude-code",
+      "model": "claude-opus-5-5"
+    },
     "sonnet": {
       "harness": "claude-code",
       "model": "claude-sonnet-5-5",
@@ -24,11 +27,26 @@
     }
   },
   "phases": {
-    "prep": ["opus"],
-    "implement": ["opus"],
-    "review": ["opus"],
-    "revise": ["opus"],
-    "fix": ["opus"],
-    "rebase": ["opus"]
+    "prep": [
+      "opus"
+    ],
+    "implement": [
+      "sonnet",
+      "opus"
+    ],
+    "review": [
+      "opus"
+    ],
+    "revise": [
+      "sonnet",
+      "opus"
+    ],
+    "fix": [
+      "sonnet",
+      "opus"
+    ],
+    "rebase": [
+      "opus"
+    ]
   }
 }
