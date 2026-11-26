@@ -1,7 +1,7 @@
 // test/http/i18n-home-members-settings.test.ts —— 首页、成员页与个人设置页接入双语后的整页断言（#1045，ADR-0060）：
 // 英文界面（CRM_ENABLE_EN_LOCALE + crm_locale cookie）下三页写死的文字没有汉字：角色名经 builtinName、能力名经对照表显示英文，
-// 待发布行的类型名是英文单数、不可用原因是整句英文；成员页 / 设置页 intent=bogus 的 400 报错走 formatServer 也是英文；
-// 中文界面下成员加入日期、令牌时间仍是 zh-CN 格式。
+// 待发布行的类型名是英文单数、不可用原因是整句英文；查看者打开 /members 的 403 出错页（root ErrorBoundary）也是英文整句（#23）；
+// 成员页 / 设置页 intent=bogus 的 400 报错走 formatServer 也是英文；中文界面下成员加入日期、令牌时间仍是 zh-CN 格式。
 // 默认空间名「默认空间」是数据值（租户起的名不翻），断言前替换掉；其余数据（租户名、邮箱、定义 key、令牌名）都用 ASCII。
 // confirm() 里的文字只存在于水合 script 里（SSR 不渲染事件处理器），整页断言看不到，由浏览器验收检查。
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +52,26 @@ describe('英文界面：首页、成员页与个人设置页', () => {
     expect(html).toContain('Current tenant · space · vi@acme.com (Viewer)');
     expect(html).toContain('Only Admin can invite members, change roles, and remove members');
     expect(html).not.toContain('Awaiting your publish');
+  });
+
+  it('英文界面下查看者打开 /members 的 403 出错页是英文（拒绝原因整句）；同一请求中文界面仍是原中文', async () => {
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+    const tenantId = await newTenant('acme');
+    await memberOf(tenantId, 'vi@acme.com', 'viewer');
+    const viewer = await loginAs(app, 'vi@acme.com');
+    viewer.store('crm_locale=en; Path=/');
+    const denied = await viewer.get('/members');
+    expect(denied.status).toBe(403);
+    const html = stripScripts(await denied.text());
+    expect(html).toContain('Access denied');
+    expect(html).toContain('Only Admin can invite members, change roles, and remove members');
+    expect(html).not.toContain('无权访问');
+    expect(html).not.toContain('仅管理员');
+    expect(html).not.toMatch(/[一-鿿]/);
+    vi.unstubAllEnvs();
+    const zhDenied = await viewer.get('/members');
+    expect(zhDenied.status).toBe(403);
+    expect(await zhDenied.text()).toContain('仅管理员可以邀请成员、修改角色与移除成员');
   });
 
   it('成员页写死的文字没有汉字：角色下拉显示英文、option value 不变，表头、邀请表单与日期都是英文', async () => {

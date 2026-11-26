@@ -10,8 +10,11 @@ import {
 } from 'react-router';
 
 import type { Route } from './+types/root';
+import type { Permission } from '~/.server/access';
 import { getLocale, localeSwitchEnabled } from '~/.server/locale';
+import { deniedText } from '~/lib/capability-text';
 import { I18nProvider, makeT, useT } from '~/lib/i18n';
+import type { Role } from '~/lib/roles';
 import enClient from './i18n/en.client.json';
 import './app.css';
 
@@ -65,8 +68,14 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
       details = t('页面不存在。');
     } else if (error.status === 403) {
       message = t('无权访问');
-      // 服务端入口给出的说明（如“仅管理员可以……”）
-      details = typeof error.data?.message === 'string' ? error.data.message : t('当前角色无权进行此操作。');
+      // assertCan 的 403 附带 permission 与有权限的 roles：与首页同一套 t() 按界面语言拼整句；
+      // 其他 403 只带 message（中文原文），没有就给通用文案
+      const { permission, roles } = error.data ?? {};
+      if (typeof permission === 'string' && Array.isArray(roles)) {
+        details = deniedText(t, roles as Role[], permission as Permission);
+      } else {
+        details = typeof error.data?.message === 'string' ? error.data.message : t('当前角色无权进行此操作。');
+      }
     } else {
       details = error.statusText || details;
     }

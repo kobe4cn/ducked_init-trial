@@ -47,9 +47,12 @@ export const capabilitiesOf = (role: Role): Capability[] =>
     return { permission, label: PERMISSIONS[permission], allowed, reason: allowed ? null : deniedReason(permission) };
   });
 
-/** 无权限时抛出 403 并附带说明。领域函数内部也调用它兜底：入口漏检时同样不会越权 */
+/** 无权限时抛出 403 并附带说明。领域函数内部也调用它兜底：入口漏检时同样不会越权。
+ *  message 仍是 deniedReason 的中文（/mcp、assistant 与页内展示读它）；permission 与有权限的 roles 供出错页按界面语言拼整句 */
 export function assertCan(member: CurrentMember, permission: Permission) {
-  if (!can(member.role, permission)) throw data({ message: deniedReason(permission) }, { status: 403 });
+  if (!can(member.role, permission)) {
+    throw data({ message: deniedReason(permission), permission, roles: ROLES.filter(r => can(r, permission)) }, { status: 403 });
+  }
 }
 
 /** 服务端入口处调用：未登录跳转登录页，无权限返回 403 并附带说明 */
