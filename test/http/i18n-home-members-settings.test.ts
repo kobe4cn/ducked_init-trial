@@ -101,6 +101,56 @@ describe('英文界面：首页、成员页与个人设置页', () => {
       expect(badHtml).not.toMatch(/[一-鿿]/);
     }
   });
+
+  it('成员页业务报错是英文（邮箱格式错、重复邀请带邮箱、移除最后一名管理员）；同一操作中文界面仍是原中文', async () => {
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+    const tenantId = await newTenant('acme');
+    const adminId = (await memberOf(tenantId, 'admin@acme.com', 'admin')).memberId;
+    const admin = await loginAs(app, 'admin@acme.com');
+    admin.store('crm_locale=en; Path=/');
+    const cases: [Record<string, string>, string, string][] = [
+      [{ intent: 'invite', email: 'not-an-email', role: 'viewer' }, 'Invalid email format', '邮箱格式不正确'],
+      [{ intent: 'invite', email: 'ADMIN@acme.com', role: 'viewer' }, 'admin@acme.com is already a member of this tenant', 'admin@acme.com 已是本租户成员'],
+      [{ intent: 'remove', memberId: adminId }, 'A tenant must keep at least one admin', '租户至少需要保留一名管理员'],
+    ];
+    for (const [form, en] of cases) {
+      const res = await admin.post('/members', form);
+      expect(res.status).toBe(400);
+      const html = stripData(await res.text());
+      expect(html).toContain(en);
+      expect(html).not.toMatch(/[一-鿿]/);
+    }
+    vi.unstubAllEnvs();
+    for (const [form, , zh] of cases) {
+      const res = await admin.post('/members', form);
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain(zh);
+    }
+  });
+
+  it('设置页签发令牌的业务报错是英文（名称为空、名称超长带上限）；同一操作中文界面仍是原中文', async () => {
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+    await newTenant('acme');
+    const admin = await loginAs(app, 'admin@acme.com');
+    admin.store('crm_locale=en; Path=/');
+    const cases: [Record<string, string>, string, string][] = [
+      [{ intent: 'create', name: '  ', days: '30' }, 'Enter a name to identify the agent', '请填写名称，用来辨认是哪个 Agent'],
+      [{ intent: 'create', name: 'x'.repeat(65), days: '30' }, 'Names cannot exceed 64 characters', '名称不能超过 64 个字'],
+    ];
+    for (const [form, en] of cases) {
+      const res = await admin.post('/settings', form);
+      expect(res.status).toBe(400);
+      const html = stripData(await res.text());
+      expect(html).toContain(en);
+      expect(html).not.toMatch(/[一-鿿]/);
+    }
+    vi.unstubAllEnvs();
+    for (const [form, , zh] of cases) {
+      const res = await admin.post('/settings', form);
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain(zh);
+    }
+  });
 });
 
 describe('中文界面输出与改造前一致', () => {

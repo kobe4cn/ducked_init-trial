@@ -1,5 +1,6 @@
 // app/.server/members.ts —— 租户管理员管理成员：邀请（指定角色）、修改角色、移除。一律限定在操作者所属租户内
 import { and, asc, eq } from 'drizzle-orm';
+import { msg, MsgError, type Msg } from '../lib/i18n';
 import { assertCan } from './access';
 import { recordAudit, type Tx } from './audit';
 import { linkOrigin, type CurrentMember } from './auth';
@@ -9,15 +10,20 @@ import { members, ROLE_LABELS, ROLES, type Role } from './db/schema';
 import { getMailer } from './mailer';
 import { EMAIL, normalizeEmail } from './tenants';
 
-/** 可以展示给管理员的业务错误（输入不合法、目标不存在、会让租户失去管理员等），带对应的 HTTP 状态码 */
-export class MemberError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message); }
+/**
+ * 可以展示给管理员的业务错误（输入不合法、目标不存在、会让租户失去管理员等），带对应的 HTTP 状态码。
+ * detail 是句式，路由 catch 点用 errorTextFor 按界面语言出报错文字（ADR-0060），message 固定中文
+ */
+export class MemberError extends MsgError {
+  constructor(detail: Msg, readonly status: 400 | 404 = 400) {
+    super(detail);
+  }
 }
 
 const isRole = (value: string): value is Role => (ROLES as readonly string[]).includes(value);
 
 function parseRole(value: string): Role {
-  if (!isRole(value)) throw new MemberError('请选择有效的角色');
+  if (!isRole(value)) throw new MemberError(msg('请选择有效的角色'));
   return value;
 }
 
@@ -34,7 +40,7 @@ export async function listMembers(actor: CurrentMember) {
 export async function inviteMember(actor: CurrentMember, input: { email: string; role: string }, requestOrigin: string) {
   assertCan(actor, 'members:manage');
   const email = normalizeEmail(input.email);
-  if (!EMAIL.test(email)) throw new MemberError('邮箱格式不正确');
+  if (!EMAIL.test(email)) throw new MemberError(msg('邮箱格式不正确'));
   const role = parseRole(input.role);
   const base = linkOrigin(requestOrigin);
   const mailer = getMailer();
@@ -45,7 +51,7 @@ export async function inviteMember(actor: CurrentMember, input: { email: string;
       .values({ tenantId: actor.tenant.id, email, role })
       .onConflictDoNothing()
       .returning();
-    if (!row) throw new MemberError(`${email} 已是本租户成员`);
+    if (!row) throw new MemberError(msg('{email} 已是本租户成员', { email }));
     await recordAudit(tx, {
       tenantId: actor.tenant.id,
       actor,
@@ -82,11 +88,11 @@ async function lockTarget(tx: Tx, actor: CurrentMember, memberId: string) {
     .where(eq(members.tenantId, actor.tenant.id))
     .for('update');
   const target = rows.find(r => r.id === memberId);
-  if (!target) throw new MemberError('成员不存在', 404);
+  if (!target) throw new MemberError(msg('成员不存在'), 404);
   const adminCount = rows.filter(r => r.role === 'admin').length;
   /** 目标将不再是管理员时调用：确保租户至少还有一名管理员 */
   const assertAnotherAdmin = () => {
-    if (target.role === 'admin' && adminCount <= 1) throw new MemberError('租户至少需要保留一名管理员');
+    if (target.role === 'admin' && adminCount <= 1) throw new MemberError(msg('租户至少需要保留一名管理员'));
   };
   return { target, assertAnotherAdmin };
 }

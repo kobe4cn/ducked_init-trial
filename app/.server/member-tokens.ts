@@ -8,11 +8,14 @@ import { newToken, sha256, type CurrentMember } from './auth';
 import { getDb } from './db/client';
 import { members, memberTokens, spaces, tenants } from './db/schema';
 import { UUID } from './tenants';
+import { msg, MsgError, type Msg } from '../lib/i18n';
 import { TOKEN_DAYS, TOKEN_NAME_MAX as NAME_MAX } from '../lib/member-tokens';
 
-/** 可以展示给成员的业务错误，带对应的 HTTP 状态码 */
-export class MemberTokenError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message); }
+/** 可以展示给成员的业务错误，带对应的 HTTP 状态码。detail 是句式，路由 catch 点用 errorTextFor 按界面语言出报错文字（ADR-0060），message 固定中文 */
+export class MemberTokenError extends MsgError {
+  constructor(detail: Msg, readonly status: 400 | 404 = 400) {
+    super(detail);
+  }
 }
 
 const TOKEN_PREFIX = 'crm_pat_';
@@ -20,7 +23,7 @@ const TOKEN_PREFIX = 'crm_pat_';
 const PREFIX_LENGTH = 16;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LAST_USED_GRANULARITY = sql`interval '1 minute'`;
-const notFound = () => new MemberTokenError('令牌不存在或已吊销', 404);
+const notFound = () => new MemberTokenError(msg('令牌不存在或已吊销'), 404);
 
 const unauthorized = () =>
   Response.json({ error: '未授权：请在 Authorization 头里带上有效的个人令牌（Bearer）' }, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } });
@@ -46,9 +49,9 @@ export async function listMemberTokens(member: CurrentMember) {
 /** 签发一个令牌：返回的 token 是明文，调用方只能把它展示给成员这一次。任一成员都能签发，令牌的权限永远等于成员当前角色 */
 export async function createMemberToken(member: CurrentMember, input: { name: string; days: number; allowQuery: boolean }) {
   const name = input.name.trim();
-  if (!name) throw new MemberTokenError('请填写名称，用来辨认是哪个 Agent');
-  if (name.length > NAME_MAX) throw new MemberTokenError(`名称不能超过 ${NAME_MAX} 个字`);
-  if (!(TOKEN_DAYS as readonly number[]).includes(input.days)) throw new MemberTokenError(`有效期只能选 ${TOKEN_DAYS.join(' / ')} 天`);
+  if (!name) throw new MemberTokenError(msg('请填写名称，用来辨认是哪个 Agent'));
+  if (name.length > NAME_MAX) throw new MemberTokenError(msg('名称不能超过 {max} 个字', { max: NAME_MAX }));
+  if (!(TOKEN_DAYS as readonly number[]).includes(input.days)) throw new MemberTokenError(msg('有效期只能选 {days} 天', { days: TOKEN_DAYS.join(' / ') }));
   const token = TOKEN_PREFIX + newToken();
   const prefix = token.slice(0, PREFIX_LENGTH);
   const expiresAt = new Date(Date.now() + input.days * DAY_MS);
