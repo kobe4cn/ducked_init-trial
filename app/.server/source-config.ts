@@ -104,7 +104,7 @@ export function parseUploadOptions(json: string | undefined, table: string): Rec
   } catch {
     throw new SourceError(msg('读取选项不是合法的 JSON'));
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new SourceError(msg('读取选项必须是 {shape} 形式的对象', { shape: '{ "表名": { … } }' }));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new SourceError(msg('读取选项必须是 \'{ "表名": { … } }\' 形式的对象'));
   const keys = Object.keys(parsed);
   if (keys.length !== 1 || keys[0] !== table) throw new SourceError(msg('读取选项的键只能是本次登记的表名 {table}', { table }));
   const value = (parsed as Record<string, unknown>)[table];
@@ -124,7 +124,7 @@ export function parseUploadOptions(json: string | undefined, table: string): Rec
       if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 1000) throw new SourceError(msg('skip 必须是 0 到 1000 之间的整数'));
       opts.skip = v;
     } else if (key === 'columns') {
-      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new SourceError(msg('columns 必须是 {shape} 形式的对象', { shape: '{ 列名: 类型 }' }));
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new SourceError(msg("columns 必须是 '{ 列名: 类型 }' 形式的对象"));
       const columns: Record<string, string> = {};
       const seen = new Set<string>();
       for (const [name, type] of Object.entries(v as Record<string, unknown>)) {
