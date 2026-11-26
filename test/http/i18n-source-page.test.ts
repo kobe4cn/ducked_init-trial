@@ -71,7 +71,7 @@ describe('英文界面：数据源详情页（一）', () => {
     expect(head).toContain('← Sources');
     expect(head).toMatch(/Registered on \d{1,2}\/\d{1,2}\/\d{4}/);
     expect(head).toContain('Test connection');
-    expect(head).toContain('Relist tables and collect');
+    expect(head).toContain('Relist tables and profile');
     // 指标卡：类型走 builtinName、同步表数与「共列出 N 张表」的 ICU 复数
     expect(head).toContain('>Type</div>');
     expect(head).toContain('PostgreSQL');
@@ -121,7 +121,7 @@ describe('英文界面：数据源详情页（一）', () => {
     engineer.store('crm_locale=en; Path=/');
     const html = stripScripts(await (await engineer.get(`/sources/${sourceId}`)).text());
     // 采集状态（未采集 / 任务状态名）与同步状态：完整句式加 builtinName 的状态名
-    expect(html).toContain('data-profile-status="succeeded">Collection: Succeeded');
+    expect(html).toContain('data-profile-status="succeeded">Profiling: Succeeded');
     expect(html).toContain('data-sync-status="succeeded">Succeeded');
     // 同步方式徽标走 builtinName（data-sync-mode 的值不变），进湖状态在 data-in-lake 里是英文
     expect(html).toMatch(/data-table="customers"[^>]*data-sync-mode="watermark"/);
@@ -147,8 +147,8 @@ describe('英文界面：数据源详情页（一）', () => {
     expect(scopeForm).toContain('4 new tables not selected yet');
     expect(scopeForm).toContain('data-listed="events"');
     // 源表与同步分区的空态、未采集状态
-    expect(html).toContain('data-profile-status="none">Collection: Not collected');
-    expect(html).toContain('No collected tables in the sync scope yet');
+    expect(html).toContain('data-profile-status="none">Profiling: Not profiled');
+    expect(html).toContain('No profiled tables in the sync scope yet');
     expect(html).toContain('No sync history yet');
     // 修改与轮换凭据是概览页最后一个分区：从这里到页面结尾没有汉字（SourceFields 在 #1038 已接入）
     const edit = html.slice(html.indexOf('Edit and rotate credentials'));
@@ -269,7 +269,7 @@ describe('英文界面：数据源详情页（二）', () => {
     expect(comments).toContain('Column</th>');
     expect(comments).toContain('Text</th>');
     expect(comments).toContain('Version</th>');
-    expect(comments).toContain('Collected at</th>');
+    expect(comments).toContain('Profiled at</th>');
     expect(comments).toContain('(table comment)');
     expect(comments).not.toMatch(/[一-鿿]/);
     expect(comments).toMatch(/v1</);
