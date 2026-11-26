@@ -1,5 +1,6 @@
-// test/http/i18n-source-errors.test.ts —— 数据源配置与上传报错的双语（ADR-0060）：英文界面下 /sources 登记上传的 400 报错是英文，中文界面仍是原句
+// test/http/i18n-source-errors.test.ts —— 数据源配置与上传报错的双语（ADR-0060）：英文界面下 /sources 登记与上传预览的报错是英文，中文界面仍是原句
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNSAFE_decodeViaTurboStream } from 'react-router';
 import { closeDb } from '../../app/.server/db/client';
 import { memberOf, newTenant } from '../pipeline/fixtures';
 import { loginAs, resetDb, startApp, type Client, type TestApp } from './harness';
@@ -10,9 +11,9 @@ afterAll(async () => { await app?.close(); await closeDb(); });
 beforeEach(async () => { await resetDb(); app.outbox.length = 0; });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-const upload = (browser: Client, options: string | undefined, file: File) => {
+const upload = (browser: Client, options: string | undefined, file: File, intent: 'register' | 'preview' = 'register') => {
   const body = new FormData();
-  for (const [k, v] of Object.entries({ intent: 'register', kind: 'upload', name: '活动报名', table: 'signups', ...(options && { options }) })) body.set(k, v);
+  for (const [k, v] of Object.entries({ intent, kind: 'upload', name: '活动报名', table: 'signups', ...(options && { options }) })) body.set(k, v);
   body.set('file', file);
   return browser.request('/sources', { method: 'POST', body });
 };
@@ -48,5 +49,32 @@ describe('数据源上传报错按界面语言显示', () => {
     const text = alertError(await enRes.text());
     expect(text).toContain(en);
     expect(text).not.toMatch(/[一-鿿]/);
+  });
+
+  it('英文界面下上传预览的报错也是英文；中文界面仍是原句', async () => {
+    const tenantId = await newTenant('acme');
+    await memberOf(tenantId, 'de@acme.com', 'data_engineer');
+    const browser = await loginAs(app, 'de@acme.com');
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+
+    // 预览的报错走 fetcher 数据（.data 接口），不渲染进整页 HTML
+    const preview = async () => {
+      const body = new FormData();
+      for (const [k, v] of Object.entries({ intent: 'preview', kind: 'upload', name: '活动报名', table: 'signups', options: '{oops' })) body.set(k, v);
+      body.set('file', csv());
+      const res = await browser.request('/sources.data', { method: 'POST', body });
+      const { value } = await UNSAFE_decodeViaTurboStream(res.body!, globalThis);
+      return { status: res.status, error: (value as { data?: { previewError?: string } }).data?.previewError ?? '' };
+    };
+
+    const zh = await preview();
+    expect(zh.status).toBe(400);
+    expect(zh.error).toContain('读取选项不是合法的 JSON');
+
+    browser.store('crm_locale=en; Path=/');
+    const en = await preview();
+    expect(en.status).toBe(400);
+    expect(en.error).toContain('not valid JSON');
+    expect(en.error).not.toMatch(/[一-鿿]/);
   });
 });
