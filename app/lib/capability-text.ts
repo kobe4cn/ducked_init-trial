@@ -4,10 +4,10 @@
 import type { Permission } from '~/.server/access';
 import { builtinName, ENUM_LABELS } from './builtin-names';
 import type { T } from './i18n';
-import { ROLE_LABELS, type Role } from './roles';
+import { ROLE_LABELS, ROLES, type Role } from './roles';
 
 /** 能力名：中文与 access.ts 的 PERMISSIONS 逐字一致，这里写成字面量 t('…') 才能与词典对账（英文归 #1064 的 access.ts 不动） */
-export const capabilityLabel = (t: T, permission: Permission): string => ({
+const capabilityLabels = (t: T): Record<Permission, string> => ({
   'sources:read': t('查看数据源与映射'),
   'sources:write': t('登记与修改数据源、映射'),
   'definitions:read': t('查看指标、标签与模板定义'),
@@ -21,7 +21,9 @@ export const capabilityLabel = (t: T, permission: Permission): string => ({
   'model_provider:manage': t('配置模型服务'),
   'audit:read': t('查看审计日志'),
   'pii:reveal': t('申请解密敏感信息'),
-})[permission];
+});
+
+export const capabilityLabel = (t: T, permission: Permission): string => capabilityLabels(t)[permission];
 
 /** 角色的展示名（builtin 名单里的角色名按语言翻，名单外的原样） */
 export const roleLabelOf = (t: T, role: Role): string => builtinName(t, ROLE_LABELS[role], ENUM_LABELS);
@@ -35,3 +37,17 @@ export const deniedText = (t: T, roles: Role[], permission: Permission): string 
     roles: roles.map(r => roleLabelOf(t, r)).join(t('、')),
     action: inSentence(capabilityLabel(t, permission)),
   });
+
+/** 403 出错页用：permission / roles 来自 error.data，核对都在已知名单里才拼整句；对不上返回 null，由调用方回退到 message */
+export function deniedTextFromData(t: T, permission: unknown, roles: unknown): string | null {
+  const isPermission = (p: unknown): p is Permission => typeof p === 'string' && Object.hasOwn(capabilityLabels(t), p);
+  if (!isPermission(permission)) return null;
+  if (!Array.isArray(roles) || roles.length === 0) return null;
+  const known: Role[] = [];
+  for (const r of roles) {
+    const role = ROLES.find(x => x === r);
+    if (!role) return null;
+    known.push(role);
+  }
+  return deniedText(t, known, permission);
+}
