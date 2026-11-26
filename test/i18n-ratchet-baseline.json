@@ -113,7 +113,7 @@
     "app/.server/secrets.ts": 2,
     "app/.server/serving-reader.ts": 13,
     "app/.server/snapshots.ts": 2,
-    "app/.server/source-config.ts": 17,
+    "app/.server/source-config.ts": 16,
     "app/.server/source-key-check.ts": 1,
     "app/.server/source-sync.ts": 5,
     "app/.server/source-verify.ts": 1,

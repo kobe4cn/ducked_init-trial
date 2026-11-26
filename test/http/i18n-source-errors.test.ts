@@ -20,13 +20,14 @@ const upload = (browser: Client, options: string | undefined, file: File) => {
 const alertError = (html: string) => {
   const m = html.match(/<div data-slot="alert-description"[^>]*>([\s\S]*?)<\/div>/);
   expect(m, '响应里没有报错 AlertDescription').not.toBeNull();
-  return m![1].replace(/<[^>]+>/g, '').trim();
+  return m![1].replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').trim();
 };
 
 const csv = () => new File(['id\n1\n'], 'a.csv');
 const cases = [
   { what: '读取选项不是合法的 JSON', options: '{oops', file: csv, zh: '读取选项不是合法的 JSON', en: 'not valid JSON' },
   { what: '分隔符不是单个字符', options: '{"signups":{"delim":";;"}}', file: csv, zh: '分隔符必须是单个字符', en: 'delimiter must be a single character' },
+  { what: '读取选项不是对象', options: '["x"]', file: csv, zh: '读取选项必须是 { "表名": { … } } 形式的对象', en: '{ "table"' },
   { what: '文件不是 UTF-8', options: undefined, file: () => new File([new Uint8Array([0x81])], 'a.csv'), zh: '不是 UTF-8', en: 'not UTF-8 or GBK' },
 ] as const;
 

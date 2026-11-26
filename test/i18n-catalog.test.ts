@@ -38,9 +38,9 @@ function checkUsages(source: string, file: string, client: Catalog, server: Cata
     for (const m of line.matchAll(/\b(?:t|msg)\(/g)) {
       const fn = m[0].slice(0, -1) as 't' | 'msg';
       // 字面量可以是单引号或双引号：含单引号的键（date(x[, '格式'])、in ('a', 'b')）只能用双引号写
-      const literal = line.slice(m.index! + m[0].length).match(/^\s*(?:'([^']*)'|"([^"]*)")/);
+      const literal = line.slice(m.index! + m[0].length).match(/^\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")/);
       if (literal) {
-        const key = literal[1] ?? literal[2]!;
+        const key = (literal[1] ?? literal[2]!).replace(/\\(.)/g, '$1'); // 支持 \' 与 \" 转义（键里同时有单双引号，如 ICU 转义的 '{ "表名" }'）
         const catalog = fn === 't' ? client : server;
         if (!(key in catalog)) {
           problems.push(`${file}:${i + 1} ${fn}('${key}') 不在 en.${fn === 't' ? 'client' : 'server'}.json`);
