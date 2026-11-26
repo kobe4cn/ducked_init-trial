@@ -2,7 +2,7 @@
 // 抽屉显示最新说明与历史（内容、作者、时间），清空是提交空串、记为一条空的历史；每次保存记审计 business_note.updated（不含正文）；
 // 长度 1–2000 字（去掉首尾空白后），不存在的实体字段 400，页面上保存失败时编辑框留着刚写的内容；数据工程师与管理员同样能保存；查看者看得到说明、没有编辑入口、提交 403，分析师仍不能 inspect；别的租户看不到、改不了；
 // 映射字段的说明（带 mappingId）挂在抽屉的映射来源下，需 sources:write（分析师看得到、提交 403），映射须是本租户、映射到了这个字段的，否则 400
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { closeDb, getDb } from '../../app/.server/db/client';
 import { auditLogs } from '../../app/.server/db/schema';
@@ -59,6 +59,29 @@ describe('实体字段的业务说明', () => {
       expect(a.actorEmail).toBe('analyst@acme.com');
       expect(a.detail).toEqual({ entity: 'customer', field: 'name', mappingId: null });
       expect(JSON.stringify(a)).not.toContain('会员实名');
+    }
+  });
+
+  it('英文界面下保存说明的报错是英文（只有空白、超过 2000 字）', async () => {
+    const { acme } = await publishedIdentitySources();
+    await memberOf(acme, 'analyst@acme.com', 'analyst');
+    const analyst = await loginAs(app, 'analyst@acme.com');
+    analyst.store('crm_locale=en; Path=/');
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+    try {
+      const blank = await analyst.post('/lineage?node=customer', note({ note: '   ' }));
+      expect(blank.status).toBe(400);
+      const blankRow = fieldRow(decode(await blank.text()), 'name');
+      expect(blankRow).toContain('A note cannot be only whitespace');
+      expect(blankRow.match(/<p role="alert"[^>]*>([^<]*)<\/p>/)![1]).not.toMatch(/\p{Script=Han}/u);
+
+      const long = await analyst.post('/lineage?node=customer', note({ note: 'x'.repeat(2001) }));
+      expect(long.status).toBe(400);
+      const longRow = fieldRow(decode(await long.text()), 'name');
+      expect(longRow).toContain('A note can have at most 2000 characters');
+      expect(longRow.match(/<p role="alert"[^>]*>([^<]*)<\/p>/)![1]).not.toMatch(/\p{Script=Han}/u);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

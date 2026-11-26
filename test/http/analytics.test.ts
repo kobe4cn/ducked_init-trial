@@ -115,6 +115,24 @@ describe('分析页', () => {
     expect(html).not.toContain(`href="/analytics/snapshots/${snapshot.id}"`);
     expect((await browser.get(`/analytics/snapshots/${snapshot.id}`)).status).toBe(404);
   });
+
+  it('英文界面下打开已过期的快照，404 出错页是英文', async () => {
+    const { acme, snapshot } = await rfmSnapshot();
+    await getDb().update(snapshots).set({ expiredAt: new Date() }).where(eq(snapshots.id, snapshot.id));
+    await memberOf(acme, 'viewer@acme.com', 'viewer');
+    const browser = await loginAs(app, 'viewer@acme.com');
+    browser.store('crm_locale=en; Path=/');
+    vi.stubEnv('CRM_ENABLE_EN_LOCALE', '1');
+    try {
+      const res = await browser.get(`/analytics/snapshots/${snapshot.id}`);
+      expect(res.status).toBe(404);
+      const html = await res.text();
+      expect(html).toContain('Snapshot has expired');
+      expect(html).not.toContain('快照已过期');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('分析页', () => {
