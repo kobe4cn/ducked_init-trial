@@ -31,18 +31,18 @@
       "opus"
     ],
     "implement": [
-      "sonnet",
+      "glm",
       "opus"
     ],
     "review": [
       "opus"
     ],
     "revise": [
-      "sonnet",
+      "glm",
       "opus"
     ],
     "fix": [
-      "sonnet",
+      "glm",
       "opus"
     ],
     "rebase": [
