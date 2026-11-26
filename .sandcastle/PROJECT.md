@@ -70,6 +70,14 @@
 - **drizzle 迁移**：每个迁移的 `snapshot.json` 用 `prevIds` 链到上一个，不能手工合并。rebase 后若 main 有新迁移：删掉本票加的 `drizzle/<时间戳>_<名字>/` 目录，保留 `app/.server/db/schema.ts` 的合并结果，重新 `pnpm db:generate`，再跑 `npx vitest run test/migrations.test.ts`。
 - **`pnpm-lock.yaml`**：取 main 的版本，再按本票的 `package.json` 改动重新 `pnpm install` 生成，不手工合并。
 
+## 浏览器验收
+
+1. 准备：`node --import tsx scripts/browser-lab.ts`（在这张票自己的验收库里建空租户 `crmlab-smoke` 与 `admin@` / `eng@` / `an@crmlab-smoke.test`，环境变量已配好）。需要的数据（数据源、定义等）在页面上自己建，建不出来就写进结论。
+2. 起服务：`npx react-router dev --port 5180 --strictPort > /tmp/dev.log 2>&1 &`，等 `curl -s -o /dev/null http://localhost:5180/login` 成功。
+3. 登录：`playwright-cli open http://localhost:5180/login` → `snapshot` 找邮箱框和「发送登录链接」的 ref → `fill` / `click` → `grep -o 'http://localhost:5180/auth/verify?token=[A-Za-z0-9_-]*' /tmp/dev.log | tail -1` → `goto` 这个链接 → **点「登录」按钮** → 地址离开 `/auth` 才算登录。换角色先点「退出登录」。英文界面：页面右上角切换语言，或按 `docs/agents/ui.md` 的说明。
+4. 对照 Browser check 和 `docs/agents/ui.md` 判断截图。查错：`playwright-cli console error`，`grep -n -i error /tmp/dev.log`；首次加载时 vite 的 `Failed to fetch dynamically imported module` / 依赖预构建重载是噪声，刷新后不再出现就忽略。
+5. `/ops` 要 TOTP，沙箱里验不了，写进结论。
+
 ## 人工验收
 
 宿主机上按 `README.md`「平台」一节：`.env` 指向开发库 `crm_platform`，`pnpm db:migrate`，`pnpm dispatcher`（另开终端），`MAILER=console pnpm dev`，打开 `http://localhost:5173/login`，Magic Link 从 dev 控制台取（取最后一条，打开后还要点按钮）。验收账号用 `crmlab-smoke` 租户的 `admin@` / `eng@` / `an@crmlab-smoke.test`；`/ops` 需要 TOTP，由人登录。
