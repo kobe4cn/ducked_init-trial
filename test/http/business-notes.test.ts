@@ -1,12 +1,14 @@
 // test/http/business-notes.test.ts —— 实体字段业务说明的 HTTP 接缝（ADR-0041）：分析师在数据地图的字段抽屉里保存说明（intent=note），
 // 抽屉显示最新说明与历史（内容、作者、时间），清空是提交空串、记为一条空的历史；每次保存记审计 business_note.updated（不含正文）；
-// 长度 1–2000 字（去掉首尾空白后），不存在的实体字段 400，页面上保存失败时编辑框留着刚写的内容；数据工程师与管理员同样能保存；查看者看得到说明、没有编辑入口、提交 403，分析师仍不能 inspect；别的租户看不到、改不了；
+// 长度 1–2000 字（去掉首尾空白后），不存在的实体字段 400，目标不在目录里时 400 且知识校验原文原样透传（中英文一样），页面上保存失败时编辑框留着刚写的内容；数据工程师与管理员同样能保存；查看者看得到说明、没有编辑入口、提交 403，分析师仍不能 inspect；别的租户看不到、改不了；
 // 映射字段的说明（带 mappingId）挂在抽屉的映射来源下，需 sources:write（分析师看得到、提交 403），映射须是本租户、映射到了这个字段的，否则 400
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { closeDb, getDb } from '../../app/.server/db/client';
 import { auditLogs } from '../../app/.server/db/schema';
-import { currentNotes } from '../../app/.server/business-notes';
+import { errorText } from '../../app/.server/i18n';
+import { MsgError } from '../../app/lib/i18n';
+import { BusinessNoteError, currentNotes, saveBusinessNote } from '../../app/.server/business-notes';
 import { memberOf, newTenant } from '../pipeline/fixtures';
 import { publishedIdentitySources } from '../pipeline/identity-fixtures';
 import { loginAs, resetDb, startApp, type TestApp } from './harness';
@@ -150,6 +152,19 @@ describe('实体字段的业务说明', () => {
     expect((await currentNotes(getDb(), acme)).get('customer.name')).toBe('会员实名');
     expect((await currentNotes(getDb(), globex)).get('customer.name')).toBe('另一家的口径');
     expect(decode(await (await analyst.get('/lineage?node=customer')).text())).not.toContain('另一家的口径');
+  });
+
+  it('业务说明的目标在目录里不存在时 400，报错原样透传知识校验的原文，中英文界面都一样', async () => {
+    const { acme } = await publishedIdentitySources();
+    const analyst = await memberOf(acme, 'analyst@acme.com', 'analyst');
+    const e = await saveBusinessNote(analyst, { targetId: 'metric:nope', note: 'x' }).then(() => null, (err: unknown) => err);
+    expect(e).toBeInstanceOf(BusinessNoteError);
+    expect(e).toBeInstanceOf(MsgError);
+    const err = e as BusinessNoteError;
+    expect(err.status).toBe(400);
+    expect(err.message).toBe('指标 nope 没有已发布的版本');
+    expect(errorText('en', err)).toBe('指标 nope 没有已发布的版本');
+    expect(errorText('zh-CN', err)).toBe('指标 nope 没有已发布的版本');
   });
 });
 
