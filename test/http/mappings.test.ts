@@ -105,6 +105,7 @@ describe('标准模型', () => {
     const html = await (await viewer.get('/model')).text();
     expect(html).toContain('标准模型 v1.5');
     expect(html).toContain('data-ref="customer.customer_id"');
+    expect(html).toContain('消费者（customer）');
     for (const entity of ['customer', 'order', 'order_item', 'product', 'event', 'touch', 'membership', 'points_transaction', 'consent', 'preference', 'coupon', 'coupon_template']) expect(html).toContain(`data-entity="${entity}"`);
     expect(html).toContain('标准枚举：created、paid、shipped、completed、cancelled、refunded');
     expect(html).toContain('标准枚举：earn、spend、redeem、expire、adjust');
@@ -126,8 +127,8 @@ describe('标准模型', () => {
     expect(html).toContain('lang="en"');
     // 水合数据里的脚本会带中文词典键（键就是中文原文），断言前先去掉脚本
     const strip = html.replace(/<script[\s\S]*?<\/script>/g, '');
-    expect(strip).toContain('Customer（customer）');
-    expect(strip).toContain('Coupon Template（coupon_template）');
+    expect(strip).toContain('Customer (customer)');
+    expect(strip).toContain('Coupon Template (coupon_template)');
     expect(strip).toContain('Amount Paid');
     expect(strip).toContain('Decimal (2 places)');
     expect(strip).toContain('Timestamp (UTC)');
@@ -347,7 +348,7 @@ describe('编写与发布映射', () => {
     expect(html).not.toMatch(/[一-鿿]/);
     // 页头的最近一次合并状态（builtinName）与卡片实体名都是英文，合并摘要有英文千分位与复数
     expect(html).toContain('Latest merge: Succeeded');
-    expect(html).toContain('Marketing Touch（touch）');
+    expect(html).toContain('Marketing Touch (touch)');
     expect(html).toMatch(/Latest merge: Version 1, \d+ rows \(\d+ inserted, \d+ updated, \d+ deleted\)/);
     // 体检报告：重叠键数与样本键（连接符「、」出英文逗号加空格）、一致比例、建议都是英文，体检时间按英文格式
     expect(html).toContain('data-keycheck-status="ok"');

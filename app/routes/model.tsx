@@ -38,13 +38,13 @@ export default function Model({ loaderData }: Route.ComponentProps) {
 
       <nav className="flex flex-wrap gap-2">
         {CANONICAL_ENTITIES.map(e => (
-          <a key={e.name} href={`#entity-${e.name}`} className="rounded-full border bg-white px-3 py-1 text-sm hover:bg-slate-100">{`${builtinName(t, e.label, CANONICAL_NAMES)}（${e.name}）`}</a>
+          <a key={e.name} href={`#entity-${e.name}`} className="rounded-full border bg-white px-3 py-1 text-sm hover:bg-slate-100">{t('{label}（{name}）', { label: builtinName(t, e.label, CANONICAL_NAMES), name: e.name })}</a>
         ))}
       </nav>
 
       {CANONICAL_ENTITIES.map(e => (
         <section key={e.name} id={`entity-${e.name}`} data-entity={e.name} className="space-y-4 rounded-2xl border bg-white p-6 shadow-sm">
-          <SectionHeader title={`${builtinName(t, e.label, CANONICAL_NAMES)}（${e.name}）`}>{`${e.description}主键：${e.key.join('、')}。`}</SectionHeader>
+          <SectionHeader title={t('{label}（{name}）', { label: builtinName(t, e.label, CANONICAL_NAMES), name: e.name })}>{`${e.description}主键：${e.key.join('、')}。`}</SectionHeader>
           <Table>
             <TableHeader>
               <TableRow>
