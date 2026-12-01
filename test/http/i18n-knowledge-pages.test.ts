@@ -122,6 +122,7 @@ describe('中文界面：三页输出与改造前一致', () => {
   it('/knowledge/sources/:id 的种类与更新时间仍是中文（zh-CN 格式）', async () => {
     const html = strip(await (await an.get(`/knowledge/sources/${sourceId}`)).text());
     expect(html).toContain(`${TITLE} · 来源原文 · CRM 数据分析平台`);
-    expect(html).toMatch(/指标说明 · 第 1 版 · 更新于 \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/);
+    // zh-CN 的月与日不补零（每月 1–9 日是一位数），不能写成 \d{2}，否则月初跑必挂
+    expect(html).toMatch(/指标说明 · 第 1 版 · 更新于 \d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2}/);
   });
 });
